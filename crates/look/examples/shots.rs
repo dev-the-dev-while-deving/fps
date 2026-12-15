@@ -1,0 +1,85 @@
+//! Stills of Neon Avenue in first person, with players from both teams, for checking the look.
+//!
+//! cargo run --release -p afterglow-look --example shots -- <out-dir>
+//!
+//! Needs a GPU, or a software Vulkan driver such as lavapipe (`apt install mesa-vulkan-drivers`).
+
+use afterglow_look::{Figure, Look, View};
+use apex_render::headless::Headless;
+use apex_render::Camera;
+use glam::Vec3;
+
+fn main() {
+    let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "target/shots".into()));
+    std::fs::create_dir_all(&out).unwrap();
+    let mut gpu = Headless::new().expect("no GPU adapter found");
+    let look = Look::new(&mut gpu.renderer, &gpu.device).unwrap();
+    let (style, atmo) = Look::style();
+
+    let enemies = vec![
+        Figure { team: 1, at: Vec3::new(30.0, -2.0, 0.0), yaw: 3.0, clip: "Run", time: 0.2 },
+        Figure { team: 1, at: Vec3::new(38.0, 4.0, 0.0), yaw: 3.4, clip: "Run_Shoot", time: 0.5 },
+        Figure { team: 1, at: Vec3::new(44.5, 0.5, 0.0), yaw: 3.14, clip: "Idle_Gun_Pointing", time: 0.0 },
+        Figure { team: 0, at: Vec3::new(14.0, 3.0, 0.0), yaw: 0.1, clip: "Idle_Gun_Shoot", time: 0.1 },
+        Figure { team: 0, at: Vec3::new(15.0, -5.0, 0.0), yaw: -0.2, clip: "Run", time: 0.6 },
+    ];
+    let shots: Vec<(&str, View)> = vec![
+        (
+            "first-person",
+            View { eye: Vec3::new(6.0, -0.5, 1.62), yaw: 0.02, pitch: -0.02, time: 3.0, stride: 0.0, pace: 0.0, figures: enemies.clone() },
+        ),
+        (
+            "first-person-bus",
+            View { eye: Vec3::new(48.0, 3.0, 1.62), yaw: -0.15, pitch: -0.03, time: 5.0, stride: 0.5, pace: 0.6, figures: enemies.clone() },
+        ),
+    ];
+    // The same shots by day too, where shapes are easier to check.
+    let (day_style, day_atmo) = Look::style_at(12.0);
+    for (name, v) in &shots {
+        for (tag, style, atmo) in [("", &style, atmo), ("-day", &day_style, day_atmo)] {
+            let scene = look.scene(v, atmo);
+            gpu.render(1280, 720, &scene, style);
+            let (px, _) = gpu.render(1280, 720, &scene, style);
+            image::save_buffer(out.join(format!("{name}{tag}.png")), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();
+            eprintln!("wrote {name}{tag}");
+        }
+    }
+
+    // The held rifle seen from its left side, to check which way it points (barrel should be to the right).
+    {
+        let v = View { eye: Vec3::new(10.0, 0.0, 1.62), yaw: 0.0, pitch: 0.0, time: 0.0, stride: 0.0, pace: 0.0, figures: vec![] };
+        let mut scene = look.scene(&v, day_atmo);
+        scene.camera = Camera { eye: Vec3::new(10.4, 1.4, 1.5), target: Vec3::new(10.4, -0.17, 1.42), near: 0.05, far: 700.0, fov_scale: 0.6 };
+        gpu.render(1280, 720, &scene, &day_style);
+        let (px, _) = gpu.render(1280, 720, &scene, &day_style);
+        image::save_buffer(out.join("rifle-side.png"), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();
+    }
+
+    // One operative told to face +x, seen from +x by day: its front should face the camera.
+    {
+        let v = View { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, time: 0.0, stride: 0.0, pace: 0.0,
+            figures: vec![Figure { team: 0, at: Vec3::new(20.0, 0.0, 0.0), yaw: 0.0, clip: "Idle_Gun_Pointing", time: 0.3 }] };
+        let mut scene = look.scene(&v, day_atmo);
+        scene.camera = Camera { eye: Vec3::new(23.5, 0.8, 1.6), target: Vec3::new(20.0, 0.0, 1.1), near: 0.1, far: 700.0, fov_scale: 0.4 };
+        gpu.render(1280, 720, &scene, &day_style);
+        let (px, _) = gpu.render(1280, 720, &scene, &day_style);
+        image::save_buffer(out.join("facing.png"), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();
+    }
+
+    // A close look at the two teams' operatives.
+    let v = View {
+        eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, time: 2.0, stride: 0.0, pace: 0.0,
+        figures: vec![
+            Figure { team: 0, at: Vec3::new(20.0, -1.0, 0.0), yaw: 2.6, clip: "Idle_Gun_Pointing", time: 0.3 },
+            Figure { team: 1, at: Vec3::new(20.5, 1.2, 0.0), yaw: 3.6, clip: "Run", time: 0.3 },
+        ],
+    };
+    let mut scene = look.scene(&v, atmo);
+    scene.camera = Camera { eye: Vec3::new(16.5, 0.2, 1.7), target: Vec3::new(20.2, 0.0, 1.0), near: 0.1, far: 700.0, fov_scale: 0.8 };
+    // Drop the held rifle, which belongs to the first-person camera.
+    scene.items.retain(|d| d.model.w_axis.truncate().distance(Vec3::new(0.0, 0.0, 0.0)) > 2.0);
+    gpu.render(1280, 720, &scene, &style);
+    let (px, _) = gpu.render(1280, 720, &scene, &style);
+    image::save_buffer(out.join("operatives.png"), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();
+    eprintln!("wrote operatives");
+}

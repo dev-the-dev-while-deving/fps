@@ -1,0 +1,250 @@
+//! What Afterglow draws with apex-render: the map, the players (Quaternius operatives in team colours), the
+//! first-person gun, and the camera.
+
+pub mod map;
+pub mod model;
+
+use apex_render::{
+    atmosphere, street, Atmosphere, Camera, Conditions, DrawItem, MeshId, Renderer, Scene, StyleDials, Weather,
+};
+use glam::{Mat4, Quat, Vec3};
+pub use map::Map;
+pub use model::Model;
+
+pub const OPERATIVE_GLB: &[u8] = include_bytes!("../../../assets/models/operative.glb");
+pub const RIFLE_GLB: &[u8] = include_bytes!("../../../assets/models/AR_1.glb");
+/// Cyberpunk Game Kit props by name, for [`map::Prop::kind`].
+pub const PROPS: [(&str, &[u8]); 5] = [
+    ("AC", include_bytes!("../../../assets/models/AC.glb")),
+    ("AC_Stacked", include_bytes!("../../../assets/models/AC_Stacked.glb")),
+    ("Lootbox", include_bytes!("../../../assets/models/Lootbox.glb")),
+    ("Fence", include_bytes!("../../../assets/models/Fence.glb")),
+    ("Pipe_1", include_bytes!("../../../assets/models/Pipe_1.glb")),
+];
+
+/// The match clock: just after sunrise.
+pub const DAWN_HOUR: f32 = 6.4;
+
+/// Team colours: cyan and magenta, the two neons of the look.
+pub const TEAM_COLOURS: [[f32; 3]; 2] = [[0.2, 0.85, 1.0], [1.0, 0.25, 0.65]];
+
+/// The operative's orange trim becomes the team's colour.
+fn team_recolour(team: usize) -> impl Fn(&str, [f32; 3]) -> [f32; 3] {
+    move |name, c| {
+        let t = TEAM_COLOURS[team];
+        match name {
+            "Accent" | "Blade" | "Blade_Edge" => t,
+            "Accent_Dark" => [t[0] * 0.45, t[1] * 0.45, t[2] * 0.45],
+            _ => c,
+        }
+    }
+}
+
+/// The operative in a team's colours: the sword left out (players carry guns), the team trim lit.
+pub fn operative(team: usize) -> Result<Model, String> {
+    Model::from_glb_with(OPERATIVE_GLB, &team_recolour(team), &["Sword"], &[])
+}
+
+/// An animated model uploaded to the renderer: the model and one mesh per piece.
+pub struct Rig {
+    pub model: Model,
+    pub meshes: Vec<MeshId>,
+    /// The bone a held gun hangs on: its x axis runs along the barrel and its y axis is up.
+    weapon: Option<usize>,
+}
+
+impl Rig {
+    fn upload(r: &mut Renderer, device: &apex_render::wgpu::Device, model: Model) -> Self {
+        let meshes = model.pieces.iter().map(|p| r.add_mesh(device, &p.mesh)).collect();
+        let weapon = model.node("Weapon");
+        Self { model, meshes, weapon }
+    }
+
+    /// Draw items for this model placed at `at` facing `yaw`, playing `clip` at `time`. Returns where a held
+    /// gun goes (barrel along +x, up +z), if the model has a hand for one.
+    pub fn items(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, out: &mut Vec<DrawItem>) -> Option<Mat4> {
+        // The kit's characters face +x once turned into game axes, the same way the game's yaw 0 faces.
+        let place = Mat4::from_rotation_translation(Quat::from_rotation_z(yaw), at);
+        let nodes: Vec<usize> = self.weapon.into_iter().collect();
+        let (pieces, held) = self.model.pose_with(clip, time, &nodes);
+        for ((m, mesh), piece) in pieces.into_iter().zip(&self.meshes).zip(&self.model.pieces) {
+            let color = if piece.glow { [1.0, 1.0, 1.0, 0.45] } else { [1.0; 4] };
+            out.push(DrawItem { mesh: *mesh, model: place * m, color });
+        }
+        held.first().map(|m| {
+            // The bone carries the armature's scale: keep only where it is and which way it points.
+            let (_, r, t) = m.to_scale_rotation_translation();
+            place * Mat4::from_rotation_translation(r, t) * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+        })
+    }
+}
+
+/// Another player as the renderer needs them.
+#[derive(Clone, Copy, Debug)]
+pub struct Figure {
+    pub team: usize,
+    /// Feet.
+    pub at: Vec3,
+    pub yaw: f32,
+    /// Animation by name (see the operative's clips), and how far into it.
+    pub clip: &'static str,
+    pub time: f32,
+}
+
+/// The first-person view this frame.
+#[derive(Clone, Debug)]
+pub struct View {
+    pub eye: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Seconds since the start, for clouds, neon and the gun's sway.
+    pub time: f32,
+    /// How far the player has walked, m, for the head and gun bob, and how fast they move now (0 to 1 of a sprint).
+    pub stride: f32,
+    pub pace: f32,
+    pub figures: Vec<Figure>,
+}
+
+/// Everything loaded for drawing a match.
+pub struct Look {
+    pub map: Map,
+    pub operatives: [Rig; 2],
+    rifle: MeshId,
+    /// Rifle placement in its own frame: barrel along +x, grip at the origin.
+    rifle_fix: Mat4,
+    static_items: Vec<DrawItem>,
+    boxes: MeshId,
+}
+
+impl Look {
+    pub fn new(r: &mut Renderer, device: &apex_render::wgpu::Device) -> Result<Look, String> {
+        let boxes = r.box_mesh();
+        let mut map = map::neon_avenue(boxes);
+        let operatives = [
+            Rig::upload(r, device, operative(0)?),
+            Rig::upload(r, device, operative(1)?),
+        ];
+        let rifle_model = Model::from_glb(RIFLE_GLB)?;
+        let rifle_fix = barrel_forward(&rifle_model);
+        let rifle = r.add_mesh(device, &rifle_model.merged());
+
+        let mut static_items = std::mem::take(&mut map.items);
+        for (name, bytes) in PROPS {
+            let model = Model::from_glb(bytes)?;
+            let mesh = r.add_mesh(device, &model.merged());
+            for p in map.props.iter().filter(|p| p.kind == name) {
+                let m = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(p.scale),
+                    Quat::from_rotation_z(p.yaw),
+                    p.at,
+                );
+                static_items.push(DrawItem { mesh, model: m, color: [1.0; 4] });
+                // Props are solid: their rotated bounds.
+                let (lo, hi) = (model.min, model.max);
+                let centre = (lo + hi) * 0.5;
+                let size = hi - lo;
+                let unit = m * Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, centre);
+                map.world.boxes.push(map::aabb_of(&unit));
+            }
+        }
+        Ok(Look { map, operatives, rifle, rifle_fix, static_items, boxes })
+    }
+
+    /// The game's look: dawn over the city. apex-garage's Sunset preset (a warm-to-indigo palette) with the
+    /// clock just after sunrise, so a low golden sun rakes down the street while the neon and the last
+    /// streetlights still burn.
+    pub fn style() -> (StyleDials, Atmosphere) {
+        Self::style_at(DAWN_HOUR)
+    }
+
+    /// The look at another hour, for checking how the light changes.
+    pub fn style_at(hour: f32) -> (StyleDials, Atmosphere) {
+        let (mut s, a) = atmosphere::apply(
+            &StyleDials::preset("sunset").unwrap_or_default(),
+            &Conditions::new(Some(hour), Weather::Clear),
+        );
+        s.fov_deg = 74.0;
+        if (5.0..8.0).contains(&hour) {
+            // Dawn: let the low sun look down the avenue (it runs along x) rather than across it, a little higher
+            // than the true clock would put it, and lift the shade, so the street is lit gold instead of lying
+            // in the buildings' shadow.
+            s.sun_azimuth_deg = 22.0;
+            s.sun_elevation_deg = s.sun_elevation_deg.max(12.0);
+            s.ambient = s.ambient.max(0.58);
+        }
+        // A first-person camera turns fast: light trails and streaks are for cars.
+        s.trails = 0.0;
+        (s, a)
+    }
+
+    pub fn scene(&self, v: &View, atmo: Atmosphere) -> Scene {
+        let mut items = self.static_items.clone();
+        for f in &v.figures {
+            let rig = &self.operatives[f.team.min(1)];
+            if let Some(hand) = rig.items(f.at, f.yaw, rig.model.clip(f.clip), f.time, &mut items) {
+                // Grip in the hand: the gun's middle sits a little ahead of and above the palm.
+                let gun = hand * Mat4::from_translation(Vec3::new(0.1, 0.0, 0.04)) * Mat4::from_scale(Vec3::splat(0.9));
+                items.push(DrawItem { mesh: self.rifle, model: gun * self.rifle_fix, color: [1.0; 4] });
+            }
+        }
+
+        // Head bob.
+        let bob = (v.stride * std::f32::consts::PI / 1.1).sin() * 0.035 * v.pace;
+        let sway = (v.stride * std::f32::consts::PI / 2.2).sin() * 0.03 * v.pace;
+        let eye = v.eye + Vec3::Z * bob;
+        let look = Quat::from_rotation_z(v.yaw) * Quat::from_rotation_y(-v.pitch);
+        let dir = look * Vec3::X;
+        let camera = Camera { eye, target: eye + dir, near: 0.04, far: 700.0, fov_scale: 1.0 };
+
+        // The rifle: right of and below the eye, swaying with the stride and breathing when still.
+        let breathe = (v.time * 1.6).sin() * 0.004;
+        let held = Mat4::from_rotation_translation(look, eye)
+            * Mat4::from_translation(Vec3::new(0.52, -0.15 + sway, -0.17 + breathe - bob * 0.5))
+            * Mat4::from_rotation_z(0.05)
+            * Mat4::from_scale(Vec3::splat(0.8))
+            * self.rifle_fix;
+        items.push(DrawItem { mesh: self.rifle, model: held, color: [1.0; 4] });
+
+        street::lamp_items(&self.map.lamps, eye, 400.0, atmo.street, self.boxes, &mut items);
+        Scene {
+            camera,
+            items,
+            atmosphere: atmo,
+            street_lights: street::nearest_lights(&self.map.lamps, eye + dir * 12.0, atmo.street.max(0.6)),
+            time_s: v.time,
+            sky_glow: 0.6,
+            ..Default::default()
+        }
+    }
+}
+
+/// A matrix that turns a gun model so its barrel points along +x, scaled to 0.75 m long, with its middle at
+/// the origin. The gun pack models lie along one horizontal axis; the barrel is the end without the stock's
+/// bulk, which in this pack is the end further from the grip (the lowest point).
+fn barrel_forward(m: &Model) -> Mat4 {
+    let size = m.max - m.min;
+    let centre = (m.min + m.max) * 0.5;
+    let along_x = size.x >= size.y;
+    let len = size.x.max(size.y).max(1e-3);
+    // Find which end the grip (lowest vertices) is nearer: the barrel is the other way.
+    let mesh = m.merged();
+    let mut low = Vec3::ZERO;
+    let mut n = 0.0;
+    for v in &mesh.vertices {
+        let p = Vec3::from(v.pos);
+        if p.z < m.min.z + size.z * 0.25 {
+            low += p;
+            n += 1.0;
+        }
+    }
+    let low = if n > 0.0 { low / n } else { centre };
+    let toward_grip = if along_x { low.x - centre.x } else { low.y - centre.y };
+    // Rotation that puts the barrel (away from the grip) on +x.
+    let yaw = match (along_x, toward_grip < 0.0) {
+        (true, true) => 0.0,
+        (true, false) => std::f32::consts::PI,
+        (false, true) => -std::f32::consts::FRAC_PI_2,
+        (false, false) => std::f32::consts::FRAC_PI_2,
+    };
+    Mat4::from_scale(Vec3::splat(0.75 / len)) * Mat4::from_rotation_z(yaw) * Mat4::from_translation(-centre)
+}

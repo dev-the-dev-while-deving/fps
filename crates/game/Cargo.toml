@@ -1,0 +1,10 @@
+[package]
+name = "afterglow-game"
+description = "The game rules: player movement and collision. Plain Rust, no rendering or networking, so the browser and the server run the same code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true

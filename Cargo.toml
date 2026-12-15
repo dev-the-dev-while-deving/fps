@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["crates/game", "crates/look", "crates/web"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+glam = "0.30"
+# The renderer and its look come straight from apex-garage, pinned to a commit so both games move on purpose.
+apex-render = { git = "https://github.com/dev-the-dev-while-deving/apex-garage", rev = "abfa3b80ffd10099192b7a8d3fb20810e6795439" }
+afterglow-game = { path = "crates/game" }
+afterglow-look = { path = "crates/look" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2

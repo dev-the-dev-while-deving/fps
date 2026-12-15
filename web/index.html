@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Afterglow</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="crosshair" aria-hidden="true"></div>
+    <div id="readout" aria-live="off"></div>
+    <div id="menu">
+      <h1>AFTERGLOW</h1>
+      <p class="tag">Neon Avenue &middot; dawn</p>
+      <button id="play" disabled>Loading&hellip;</button>
+      <p class="keys">
+        <b>WASD</b> move &middot; <b>Mouse</b> look &middot; <b>Space</b> jump &middot; <b>Shift</b> sprint &middot;
+        <b>C</b>/<b>Ctrl</b> crouch &middot; <b>R</b> respawn &middot; <b>Esc</b> menu
+      </p>
+      <p class="note">Milestone 0: walk the street. Matches and shooting come next.</p>
+      <p id="error" role="alert"></p>
+    </div>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

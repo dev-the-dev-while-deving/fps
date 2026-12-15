@@ -1,0 +1,66 @@
+// Smoke test of the built game in headless Chromium (WebGL2 through SwiftShader): it starts, draws, and the
+// player walks forward when W is held. Writes screenshots to the folder given as the first argument.
+//
+//   bash build.sh && node test/smoke.mjs [out-dir]
+import { createRequire } from "node:module";
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const dist = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../dist");
+const out = path.resolve(process.argv[2] ?? "test-shots");
+fs.mkdirSync(out, { recursive: true });
+
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
+const server = http.createServer((req, res) => {
+  const file = path.join(dist, decodeURIComponent(new URL(req.url, "http://x").pathname).replace(/\/$/, "/index.html"));
+  if (!file.startsWith(dist) || !fs.existsSync(file)) return res.writeHead(404).end();
+  res.writeHead(200, { "content-type": types[path.extname(file)] ?? "application/octet-stream" });
+  fs.createReadStream(file).pipe(res);
+});
+await new Promise((r) => server.listen(0, r));
+const url = `http://localhost:${server.address().port}/`;
+
+const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+let failed = false;
+const check = (ok, what) => {
+  console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
+  failed ||= !ok;
+};
+try {
+  await page.goto(url);
+  await page.waitForFunction(() => !document.getElementById("play").disabled, null, { timeout: 120000 });
+  check(true, `game started on ${await page.evaluate(() => window.afterglow.backend)}`);
+  await page.screenshot({ path: path.join(out, "menu.png") });
+  await page.evaluate(() => window.afterglow.play());
+  await page.waitForTimeout(1500);
+  const before = await page.evaluate(() => Array.from(window.afterglow.game.status()));
+  await page.screenshot({ path: path.join(out, "spawn.png") });
+  await page.keyboard.down("KeyW");
+  await page.keyboard.down("ShiftLeft");
+  await page.waitForTimeout(2500);
+  const moving = await page.evaluate(() => Array.from(window.afterglow.game.status()));
+  await page.keyboard.up("ShiftLeft");
+  await page.keyboard.up("KeyW");
+  await page.screenshot({ path: path.join(out, "walked.png") });
+  console.log(`     from x=${before[0].toFixed(2)} to x=${moving[0].toFixed(2)}, speed ${moving[3].toFixed(2)} m/s`);
+  check(before[2] > -0.01 && before[2] < 0.2, "player stands on the street");
+  check(moving[0] - before[0] > 3, "holding W (and Shift) walks the player down the street");
+  // The frame is not blank: plenty of distinct colours.
+  const shot = await page.screenshot();
+  check(shot.length > 60000, `frame has detail (${shot.length} byte PNG)`);
+  check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
+} catch (e) {
+  check(false, String(e));
+  if (errors.length) console.log(errors.join("\n"));
+} finally {
+  await browser.close();
+  server.close();
+}
+process.exit(failed ? 1 : 0);
