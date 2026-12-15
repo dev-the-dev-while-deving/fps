@@ -4,13 +4,14 @@ An online PvP first-person shooter that runs in the browser, drawn with
 [apex-garage](https://github.com/dev-the-dev-while-deving/apex-garage)'s pixel-art renderer (WebGPU, or WebGL2 where
 the browser has none). Two teams of operatives, cyan and magenta, fight over Neon Avenue at dawn.
 
-**Status: milestone 0, "walk the street".** You can walk, sprint, jump and crouch down Neon Avenue with full
-collision, among animated operatives from both teams. Matches, shooting and the match server come in the next
-milestones.
+**Status: milestone 1, shooting.** A 5 v 5 team deathmatch on Neon Avenue: you and four cyan bots against five
+magenta bots, first to 30 kills. Click to fire the pulse rifle (recoil, spread, headshots for double damage), R to
+reload, Tab for the scoreboard. Online matches against other players (the match server) come next.
 
 ## Layout
 
-- `crates/game`: the simulation shared by browser and (soon) server: player movement and collision.
+- `crates/game`: the simulation shared by browser and (soon) server: movement and collision, and in `combat.rs`
+  the rifle, health, bots and the team deathmatch.
 - `crates/look`: what the game draws: the map, the operatives and guns (loaded from glTF), the camera, the dawn look.
 - `crates/web`: the WebAssembly entry point that draws into a canvas.
 - `web/`: the page (TypeScript), the build script and a headless-browser smoke test.

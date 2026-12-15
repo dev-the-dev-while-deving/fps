@@ -17,22 +17,49 @@ fn main() {
     let (style, atmo) = Look::style();
 
     let enemies = vec![
-        Figure { team: 1, at: Vec3::new(30.0, -2.0, 0.0), yaw: 3.0, clip: "Run", time: 0.2 },
-        Figure { team: 1, at: Vec3::new(38.0, 4.0, 0.0), yaw: 3.4, clip: "Run_Shoot", time: 0.5 },
-        Figure { team: 1, at: Vec3::new(44.5, 0.5, 0.0), yaw: 3.14, clip: "Idle_Gun_Pointing", time: 0.0 },
-        Figure { team: 0, at: Vec3::new(14.0, 3.0, 0.0), yaw: 0.1, clip: "Idle_Gun_Shoot", time: 0.1 },
-        Figure { team: 0, at: Vec3::new(15.0, -5.0, 0.0), yaw: -0.2, clip: "Run", time: 0.6 },
+        Figure { team: 1, at: Vec3::new(30.0, -2.0, 0.0), yaw: 3.0, clip: "Run", time: 0.2, hold: false },
+        Figure { team: 1, at: Vec3::new(38.0, 4.0, 0.0), yaw: 3.4, clip: "Run_Shoot", time: 0.5, hold: false },
+        Figure { team: 1, at: Vec3::new(44.5, 0.5, 0.0), yaw: 3.14, clip: "Idle_Gun_Pointing", time: 0.0, hold: false },
+        Figure { team: 0, at: Vec3::new(14.0, 3.0, 0.0), yaw: 0.1, clip: "Idle_Gun_Shoot", time: 0.1, hold: false },
+        Figure { team: 0, at: Vec3::new(15.0, -5.0, 0.0), yaw: -0.2, clip: "Run", time: 0.6, hold: false },
     ];
     let shots: Vec<(&str, View)> = vec![
         (
             "first-person",
-            View { eye: Vec3::new(6.0, -0.5, 1.62), yaw: 0.02, pitch: -0.02, time: 3.0, stride: 0.0, pace: 0.0, figures: enemies.clone() },
+            View { eye: Vec3::new(6.0, -0.5, 1.62), yaw: 0.02, pitch: -0.02, time: 3.0, stride: 0.0, pace: 0.0, figures: enemies.clone(), ..Default::default() },
         ),
         (
             "first-person-bus",
-            View { eye: Vec3::new(48.0, 3.0, 1.62), yaw: -0.15, pitch: -0.03, time: 5.0, stride: 0.5, pace: 0.6, figures: enemies.clone() },
+            View { eye: Vec3::new(48.0, 3.0, 1.62), yaw: -0.15, pitch: -0.03, time: 5.0, stride: 0.5, pace: 0.6, figures: enemies.clone(), ..Default::default() },
         ),
     ];
+    // A firefight: our rifle firing down the street, an enemy firing back, another going down.
+    {
+        use afterglow_look::Effect;
+        let eye = Vec3::new(20.0, -1.0, 1.62);
+        let v = View {
+            eye, yaw: 0.0, pitch: -0.01, time: 7.0, kick: 0.8, flash: true,
+            figures: vec![
+                Figure { team: 1, at: Vec3::new(36.0, 3.0, 0.0), yaw: 3.3, clip: "Idle_Gun_Shoot", time: 0.1, hold: false },
+                Figure { team: 1, at: Vec3::new(31.0, -2.5, 0.0), yaw: 2.9, clip: "Death", time: 0.5, hold: true },
+                Figure { team: 0, at: Vec3::new(24.0, 5.0, 0.0), yaw: 0.2, clip: "Run_Shoot", time: 0.4, hold: false },
+            ],
+            effects: vec![
+                Effect::Tracer { from: eye + Vec3::new(0.6, -0.15, -0.2), to: Vec3::new(31.0, -2.4, 1.4), team: 0, age: 0.02 },
+                Effect::Tracer { from: Vec3::new(35.4, 2.9, 1.35), to: Vec3::new(20.5, -0.6, 1.2), team: 1, age: 0.03 },
+                Effect::Flash { at: Vec3::new(35.4, 2.9, 1.35), age: 0.0 },
+                Effect::Impact { at: Vec3::new(31.0, -2.4, 1.4), blood: true, age: 0.03 },
+                Effect::Impact { at: Vec3::new(29.0, 2.0, 1.0), blood: false, age: 0.05 },
+            ],
+            ..Default::default()
+        };
+        let scene = look.scene(&v, atmo);
+        gpu.render(1280, 720, &scene, &style);
+        let (px, _) = gpu.render(1280, 720, &scene, &style);
+        image::save_buffer(out.join("firefight.png"), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();
+        eprintln!("wrote firefight");
+    }
+
     // The same shots by day too, where shapes are easier to check.
     let (day_style, day_atmo) = Look::style_at(12.0);
     for (name, v) in &shots {
@@ -47,7 +74,7 @@ fn main() {
 
     // The held rifle seen from its left side, to check which way it points (barrel should be to the right).
     {
-        let v = View { eye: Vec3::new(10.0, 0.0, 1.62), yaw: 0.0, pitch: 0.0, time: 0.0, stride: 0.0, pace: 0.0, figures: vec![] };
+        let v = View { eye: Vec3::new(10.0, 0.0, 1.62), yaw: 0.0, pitch: 0.0, time: 0.0, stride: 0.0, pace: 0.0, figures: vec![], ..Default::default() };
         let mut scene = look.scene(&v, day_atmo);
         scene.camera = Camera { eye: Vec3::new(10.4, 1.4, 1.5), target: Vec3::new(10.4, -0.17, 1.42), near: 0.05, far: 700.0, fov_scale: 0.6 };
         gpu.render(1280, 720, &scene, &day_style);
@@ -58,7 +85,7 @@ fn main() {
     // One operative told to face +x, seen from +x by day: its front should face the camera.
     {
         let v = View { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, time: 0.0, stride: 0.0, pace: 0.0,
-            figures: vec![Figure { team: 0, at: Vec3::new(20.0, 0.0, 0.0), yaw: 0.0, clip: "Idle_Gun_Pointing", time: 0.3 }] };
+            figures: vec![Figure { team: 0, at: Vec3::new(20.0, 0.0, 0.0), yaw: 0.0, clip: "Idle_Gun_Pointing", time: 0.3, hold: false }], ..Default::default() };
         let mut scene = look.scene(&v, day_atmo);
         scene.camera = Camera { eye: Vec3::new(23.5, 0.8, 1.6), target: Vec3::new(20.0, 0.0, 1.1), near: 0.1, far: 700.0, fov_scale: 0.4 };
         gpu.render(1280, 720, &scene, &day_style);
@@ -70,9 +97,10 @@ fn main() {
     let v = View {
         eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, time: 2.0, stride: 0.0, pace: 0.0,
         figures: vec![
-            Figure { team: 0, at: Vec3::new(20.0, -1.0, 0.0), yaw: 2.6, clip: "Idle_Gun_Pointing", time: 0.3 },
-            Figure { team: 1, at: Vec3::new(20.5, 1.2, 0.0), yaw: 3.6, clip: "Run", time: 0.3 },
+            Figure { team: 0, at: Vec3::new(20.0, -1.0, 0.0), yaw: 2.6, clip: "Idle_Gun_Pointing", time: 0.3, hold: false },
+            Figure { team: 1, at: Vec3::new(20.5, 1.2, 0.0), yaw: 3.6, clip: "Run", time: 0.3, hold: false },
         ],
+        ..Default::default()
     };
     let mut scene = look.scene(&v, atmo);
     scene.camera = Camera { eye: Vec3::new(16.5, 0.2, 1.7), target: Vec3::new(20.2, 0.0, 1.0), near: 0.1, far: 700.0, fov_scale: 0.8 };

@@ -62,7 +62,12 @@ impl Rig {
 
     /// Draw items for this model placed at `at` facing `yaw`, playing `clip` at `time`. Returns where a held
     /// gun goes (barrel along +x, up +z), if the model has a hand for one.
-    pub fn items(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, out: &mut Vec<DrawItem>) -> Option<Mat4> {
+    pub fn items(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool, out: &mut Vec<DrawItem>) -> Option<Mat4> {
+        // A clip that plays once (dying) stops on its last frame instead of looping.
+        let time = match (hold, clip.and_then(|c| self.model.clips.get(c))) {
+            (true, Some(c)) => time.min(c.duration - 1e-3),
+            _ => time,
+        };
         // The kit's characters face +x once turned into game axes, the same way the game's yaw 0 faces.
         let place = Mat4::from_rotation_translation(Quat::from_rotation_z(yaw), at);
         let nodes: Vec<usize> = self.weapon.into_iter().collect();
@@ -89,10 +94,28 @@ pub struct Figure {
     /// Animation by name (see the operative's clips), and how far into it.
     pub clip: &'static str,
     pub time: f32,
+    /// Play the clip once and stay on its last frame (dying), rather than looping.
+    pub hold: bool,
 }
 
+/// A short-lived effect of the fighting, `age` seconds old.
+#[derive(Clone, Copy, Debug)]
+pub enum Effect {
+    /// A bullet's streak from the gun to where it struck.
+    Tracer { from: Vec3, to: Vec3, team: usize, age: f32 },
+    /// Sparks where a shot hit a wall or the ground, or a body (`blood`).
+    Impact { at: Vec3, blood: bool, age: f32 },
+    /// A flash at a third-person gun's muzzle.
+    Flash { at: Vec3, age: f32 },
+}
+
+/// How long effects last, s.
+pub const TRACER_LIFE: f32 = 0.06;
+pub const IMPACT_LIFE: f32 = 0.18;
+pub const FLASH_LIFE: f32 = 0.05;
+
 /// The first-person view this frame.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct View {
     pub eye: Vec3,
     pub yaw: f32,
@@ -103,6 +126,14 @@ pub struct View {
     pub stride: f32,
     pub pace: f32,
     pub figures: Vec<Figure>,
+    pub effects: Vec<Effect>,
+    /// The held gun: how hard it is kicking back from the last shot (0 to 1), whether its muzzle flashes this
+    /// frame, and how far through a reload it is (0 when not reloading).
+    pub kick: f32,
+    pub flash: bool,
+    pub reload: f32,
+    /// Hide the held gun (dead).
+    pub no_gun: bool,
 }
 
 /// Everything loaded for drawing a match.
@@ -181,7 +212,7 @@ impl Look {
         let mut items = self.static_items.clone();
         for f in &v.figures {
             let rig = &self.operatives[f.team.min(1)];
-            if let Some(hand) = rig.items(f.at, f.yaw, rig.model.clip(f.clip), f.time, &mut items) {
+            if let Some(hand) = rig.items(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, &mut items) {
                 // Grip in the hand: the gun's middle sits a little ahead of and above the palm.
                 let gun = hand * Mat4::from_translation(Vec3::new(0.1, 0.0, 0.04)) * Mat4::from_scale(Vec3::splat(0.9));
                 items.push(DrawItem { mesh: self.rifle, model: gun * self.rifle_fix, color: [1.0; 4] });
@@ -196,14 +227,65 @@ impl Look {
         let dir = look * Vec3::X;
         let camera = Camera { eye, target: eye + dir, near: 0.04, far: 700.0, fov_scale: 1.0 };
 
-        // The rifle: right of and below the eye, swaying with the stride and breathing when still.
+        // The rifle: right of and below the eye, swaying with the stride and breathing when still, kicking back
+        // when it fires and dipping out of view to reload.
         let breathe = (v.time * 1.6).sin() * 0.004;
-        let held = Mat4::from_rotation_translation(look, eye)
-            * Mat4::from_translation(Vec3::new(0.52, -0.15 + sway, -0.17 + breathe - bob * 0.5))
+        let dip = (v.reload * std::f32::consts::PI).sin();
+        let grip = Mat4::from_rotation_translation(look, eye)
+            * Mat4::from_translation(Vec3::new(0.52 - 0.06 * v.kick, -0.15 + sway, -0.17 + breathe - bob * 0.5 - 0.12 * dip))
             * Mat4::from_rotation_z(0.05)
-            * Mat4::from_scale(Vec3::splat(0.8))
-            * self.rifle_fix;
-        items.push(DrawItem { mesh: self.rifle, model: held, color: [1.0; 4] });
+            * Mat4::from_rotation_y(-0.08 * v.kick - 0.5 * dip)
+            * Mat4::from_rotation_x(0.6 * dip)
+            * Mat4::from_scale(Vec3::splat(0.8));
+        if !v.no_gun {
+            items.push(DrawItem { mesh: self.rifle, model: grip * self.rifle_fix, color: [1.0; 4] });
+            if v.flash {
+                let muzzle = grip * Vec3::new(0.42, 0.0, 0.03).extend(1.0);
+                flash(self.boxes, muzzle.truncate(), 0.09, v.time, &mut items);
+            }
+        }
+        for e in &v.effects {
+            match *e {
+                Effect::Tracer { from, to, team, age } => {
+                    let d = to - from;
+                    let len = d.length();
+                    if len < 0.5 {
+                        continue;
+                    }
+                    // A short bright streak that travels from gun to target over its life.
+                    let k = (age / TRACER_LIFE).clamp(0.0, 1.0);
+                    let streak = len.min(6.0);
+                    let mid = from + d * (streak * 0.5 + (len - streak) * k) / len;
+                    let rot = Quat::from_rotation_arc(Vec3::X, d / len);
+                    let c = TEAM_COLOURS[team.min(1)];
+                    let glow = [0.6 + c[0] * 0.4, 0.6 + c[1] * 0.4, 0.6 + c[2] * 0.4, 0.0];
+                    items.push(DrawItem {
+                        mesh: self.boxes,
+                        model: Mat4::from_scale_rotation_translation(Vec3::new(streak, 0.045, 0.045), rot, mid),
+                        color: glow,
+                    });
+                }
+                Effect::Impact { at, blood, age } => {
+                    let k = (age / IMPACT_LIFE).clamp(0.0, 1.0);
+                    let size = 0.12 * (1.0 - k) + 0.02;
+                    let color = if blood { [1.0, 0.15, 0.3, 0.0] } else { [1.0, 0.75, 0.4, 0.0] };
+                    for n in 0..3 {
+                        let a = n as f32 * 2.1 + at.x * 7.0;
+                        let off = Vec3::new(a.cos(), a.sin(), 0.8) * (0.25 * k);
+                        items.push(DrawItem {
+                            mesh: self.boxes,
+                            model: Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_z(a), at + off),
+                            color,
+                        });
+                    }
+                }
+                Effect::Flash { at, age } => {
+                    if age < FLASH_LIFE {
+                        flash(self.boxes, at, 0.16, v.time + at.x, &mut items);
+                    }
+                }
+            }
+        }
 
         street::lamp_items(&self.map.lamps, eye, 400.0, atmo.street, self.boxes, &mut items);
         Scene {
@@ -215,6 +297,19 @@ impl Look {
             sky_glow: 0.6,
             ..Default::default()
         }
+    }
+}
+
+/// A muzzle flash: two crossed bright blades, turned a little each shot.
+fn flash(mesh: MeshId, at: Vec3, size: f32, spin: f32, out: &mut Vec<DrawItem>) {
+    let color = [1.0, 0.85, 0.5, 0.0];
+    for k in 0..2 {
+        let rot = Quat::from_rotation_z(spin * 13.0 + k as f32 * 1.57) * Quat::from_rotation_x(spin * 7.0);
+        out.push(DrawItem {
+            mesh,
+            model: Mat4::from_scale_rotation_translation(Vec3::new(size, size * 0.3, size * 0.3), rot, at),
+            color,
+        });
     }
 }
 

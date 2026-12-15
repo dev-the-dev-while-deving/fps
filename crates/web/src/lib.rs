@@ -1,63 +1,20 @@
 //! Afterglow in the browser: the game drawing into a canvas with apex-render (WebGPU, or WebGL2 where the
-//! browser has no WebGPU). The page sends input each frame; the player moves at a fixed 60 steps a second.
+//! browser has no WebGPU). The page sends input each frame; the match runs at a fixed 60 steps a second. Until
+//! the match server exists, every other fighter is a bot.
 
-use afterglow_game::{Input, Player};
-use afterglow_look::{Figure, Look, View};
-use apex_render::{Renderer, StyleDials};
+#![cfg_attr(not(target_arch = "wasm32"), allow(unused))]
+
+use afterglow_game::combat::{Arena, Controls, Event, Match, MAG, RELOAD_TIME, SCORE_TO_WIN};
+use afterglow_game::Input;
+use afterglow_look::{map, Effect, Figure, Look, View, FLASH_LIFE, IMPACT_LIFE, TRACER_LIFE};
+use apex_render::StyleDials;
+#[cfg(target_arch = "wasm32")]
+use apex_render::Renderer;
 use glam::Vec3;
 use wasm_bindgen::prelude::*;
 
 /// Fixed simulation step, s (the match server will run at the same rate).
 const TICK: f32 = 1.0 / 60.0;
-
-/// A stand-in operative that jogs up and down a lane, until the match server sends real players.
-struct Runner {
-    team: usize,
-    from: Vec3,
-    to: Vec3,
-    /// 0..1 along the lane and back.
-    phase: f32,
-    speed: f32,
-    rest: f32,
-}
-
-impl Runner {
-    fn figure(&self, time: f32) -> Figure {
-        let len = (self.to - self.from).length().max(0.1);
-        let lap = 2.0 * len / self.speed + 2.0 * self.rest;
-        let t = (time / lap + self.phase).fract() * lap;
-        let run = len / self.speed;
-        let dir = (self.to - self.from) / len;
-        let (at, yaw, clip) = if t < run {
-            (self.from + dir * (t * self.speed), dir.y.atan2(dir.x), "Run")
-        } else if t < run + self.rest {
-            (self.to, (-dir.y).atan2(-dir.x), "Idle_Gun_Pointing")
-        } else if t < 2.0 * run + self.rest {
-            (self.to - dir * ((t - run - self.rest) * self.speed), (-dir.y).atan2(-dir.x), "Run")
-        } else {
-            (self.from, dir.y.atan2(dir.x), "Idle_Gun_Pointing")
-        };
-        Figure { team: self.team, at, yaw, clip, time }
-    }
-}
-
-fn runners() -> Vec<Runner> {
-    let r = |team, from: [f32; 3], to: [f32; 3], phase, speed| Runner {
-        team,
-        from: Vec3::from(from),
-        to: Vec3::from(to),
-        phase,
-        speed,
-        rest: 1.5,
-    };
-    vec![
-        r(1, [100.0, -4.0, 0.0], [72.0, -6.0, 0.0], 0.0, 5.0),
-        r(1, [104.0, 5.0, 0.0], [78.0, 3.0, 0.0], 0.35, 5.5),
-        r(1, [96.0, 0.0, 0.0], [66.0, 9.0, 0.0], 0.7, 4.6),
-        r(0, [12.0, 6.0, 0.0], [40.0, 8.0, 0.0], 0.2, 5.2),
-        r(0, [10.0, -7.0, 0.0], [36.0, -3.0, 0.0], 0.6, 4.8),
-    ]
-}
 
 /// The game, bound to a canvas.
 #[wasm_bindgen]
@@ -67,9 +24,18 @@ pub struct Game {
     look: Look,
     style: StyleDials,
     atmo: apex_render::Atmosphere,
-    player: Player,
+    game: Match,
     input: Input,
-    runners: Vec<Runner>,
+    fire: bool,
+    reload: bool,
+    effects: Vec<Effect>,
+    /// Seconds since the player's last shot landed, killed, and since they were hurt.
+    since_hit: f32,
+    since_kill: f32,
+    hit_head: bool,
+    since_hurt: f32,
+    /// The kill feed since the page last read it: "killer|victim|killer team|victim team|head" lines.
+    feed: Vec<String>,
     /// Unspent simulation time, s.
     carry: f32,
     time: f32,
@@ -176,7 +142,11 @@ impl Game {
         crouch: bool,
         turn_right: f32,
         turn_up: f32,
+        fire: bool,
+        reload: bool,
     ) {
+        self.fire = fire;
+        self.reload = reload;
         self.input.forward = forward.clamp(-1.0, 1.0);
         self.input.right = right.clamp(-1.0, 1.0);
         self.input.jump = jump;
@@ -186,18 +156,55 @@ impl Game {
         self.input.pitch = (self.input.pitch + turn_up).clamp(-1.5, 1.5);
     }
 
-    /// Back to the team's spawn.
-    pub fn respawn(&mut self) {
-        let (at, yaw) = self.look.map.spawns[0][0];
-        self.player = Player::new(at, yaw);
-        self.input.yaw = yaw;
-        self.input.pitch = 0.0;
+    /// The numbers for the page's HUD: [health, ammo, magazine, reload progress 0..1 (0 = not reloading),
+    /// our score, their score, score to win, kills, deaths, s since our shot last hit (and 1 if it was a head),
+    /// s since we last killed, s since we were hurt, s until we respawn (0 when alive), winner (0, 1, or -1 while
+    /// playing), s until the next match, horizontal speed].
+    pub fn hud(&self) -> Vec<f32> {
+        let me = &self.game.fighters[0];
+        let reload = if me.gun.reloading > 0.0 { 1.0 - me.gun.reloading / RELOAD_TIME } else { 0.0 };
+        vec![
+            me.health,
+            me.gun.ammo as f32,
+            MAG as f32,
+            reload,
+            self.game.score[0] as f32,
+            self.game.score[1] as f32,
+            SCORE_TO_WIN as f32,
+            me.kills as f32,
+            me.deaths as f32,
+            self.since_hit,
+            if self.hit_head { 1.0 } else { 0.0 },
+            self.since_kill,
+            self.since_hurt,
+            if me.alive { 0.0 } else { me.respawn_in.max(0.0) },
+            self.game.winner.map_or(-1.0, |w| w as f32),
+            self.game.over_in.unwrap_or(0.0),
+            me.body.speed(),
+        ]
     }
 
-    /// Where the player is and how fast they go, for the page's readout: [x, y, z, speed m/s].
+    /// The kill feed since the last call, one "killer|victim|killer team|victim team|head (0/1)" line each.
+    pub fn take_feed(&mut self) -> String {
+        let s = self.feed.join("\n");
+        self.feed.clear();
+        s
+    }
+
+    /// Where the player is: [x, y, z, speed m/s].
     pub fn status(&self) -> Vec<f32> {
-        let p = self.player.pos;
-        vec![p.x, p.y, p.z, self.player.speed()]
+        let b = &self.game.fighters[0].body;
+        vec![b.pos.x, b.pos.y, b.pos.z, b.speed()]
+    }
+
+    /// The scoreboard: one "name|team|kills|deaths|alive" line per fighter.
+    pub fn scoreboard(&self) -> String {
+        self.game
+            .fighters
+            .iter()
+            .map(|f| format!("{}|{}|{}|{}|{}", f.name, f.team, f.kills, f.deaths, f.alive as u8))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Advance by `dt` seconds and draw a `width` x `height` frame.
@@ -230,70 +237,207 @@ impl Game {
 impl Game {
     #[cfg(target_arch = "wasm32")]
     fn with_look(gpu: Gpu, look: Look, backend: String) -> Game {
+        let seed = (js_sys_now() as u64) ^ 0x5EED;
+        Self::new(gpu, look, backend, seed)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn new(gpu: Gpu, look: Look, backend: String, seed: u64) -> Game {
         let (style, atmo) = Look::style();
-        let mut g = Game {
+        let arena = Arena {
+            min: Vec3::new(4.0, -map::HALF_WIDTH + 1.0, 0.0),
+            max: Vec3::new(map::LENGTH - 4.0, map::HALF_WIDTH - 1.0, 0.0),
+        };
+        let game = Match::new(look.map.world.clone(), look.map.spawns.clone(), arena, seed);
+        let me = &game.fighters[0].body;
+        let input = Input { yaw: me.yaw, pitch: 0.0, ..Default::default() };
+        Game {
+            #[cfg(target_arch = "wasm32")]
             gpu,
             look,
             style,
             atmo,
-            player: Player::new(Vec3::ZERO, 0.0),
-            input: Input::default(),
-            runners: runners(),
+            game,
+            input,
+            fire: false,
+            reload: false,
+            effects: vec![],
+            since_hit: 10.0,
+            since_kill: 10.0,
+            hit_head: false,
+            since_hurt: 10.0,
+            feed: vec![],
             carry: 0.0,
             time: 0.0,
             stride: 0.0,
             backend,
-        };
-        g.respawn();
-        g
+        }
     }
 
-    /// Run the fixed-rate simulation for `dt` seconds of real time.
+    /// Run the fixed-rate match for `dt` seconds of real time.
     pub fn advance(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.25);
         self.time += dt;
         self.carry += dt;
-        while self.carry >= TICK {
-            self.carry -= TICK;
-            self.player.step(&self.look.map.world, &self.input, TICK);
-            if self.player.on_ground {
-                self.stride += self.player.speed() * TICK;
-            }
-            // Fell out of the world somehow: start again.
-            if self.player.pos.z < -20.0 {
-                self.respawn();
+        for e in &mut self.effects {
+            match e {
+                Effect::Tracer { age, .. } | Effect::Impact { age, .. } | Effect::Flash { age, .. } => *age += dt,
             }
         }
+        self.effects.retain(|e| match *e {
+            Effect::Tracer { age, .. } => age < TRACER_LIFE,
+            Effect::Impact { age, .. } => age < IMPACT_LIFE,
+            Effect::Flash { age, .. } => age < FLASH_LIFE,
+        });
+        self.since_hit += dt;
+        self.since_kill += dt;
+        self.since_hurt += dt;
+        while self.carry >= TICK {
+            self.carry -= TICK;
+            let controls = Controls { input: self.input, fire: self.fire, reload: self.reload };
+            self.game.step(&controls, TICK);
+            self.react();
+            let me = &self.game.fighters[0];
+            if me.alive && me.body.on_ground {
+                self.stride += me.body.speed() * TICK;
+            }
+        }
+    }
+
+    /// Turn this step's events into effects, recoil and the HUD's flashes.
+    fn react(&mut self) {
+        let events = std::mem::take(&mut self.game.events);
+        for e in &events {
+            match *e {
+                Event::Shot { by, from, to, hit } => {
+                    let team = self.game.fighters[by].team;
+                    if by == 0 {
+                        // Recoil: the view climbs and wanders a little with each shot.
+                        let r = (self.game.time * 91.7).sin();
+                        self.input.pitch = (self.input.pitch + 0.012).min(1.5);
+                        self.input.yaw += 0.004 * r;
+                        // The tracer leaves the held gun, below and right of the eye.
+                        let b = &self.game.fighters[0].body;
+                        let fwd = b.look_dir();
+                        let right = fwd.cross(Vec3::Z).normalize_or_zero();
+                        let muzzle = from + fwd * 0.7 + right * 0.15 - Vec3::Z * 0.15;
+                        self.effects.push(Effect::Tracer { from: muzzle, to, team, age: 0.0 });
+                    } else {
+                        let f = &self.game.fighters[by];
+                        let fwd = f.body.look_dir();
+                        let right = fwd.cross(Vec3::Z).normalize_or_zero();
+                        let muzzle = f.body.pos + Vec3::Z * (f.body.height * 0.72) + fwd * 0.75 + right * 0.12;
+                        self.effects.push(Effect::Flash { at: muzzle, age: 0.0 });
+                        self.effects.push(Effect::Tracer { from: muzzle, to, team, age: 0.0 });
+                    }
+                    self.effects.push(Effect::Impact { at: to, blood: hit.is_some(), age: 0.0 });
+                }
+                Event::Hit { by, victim, head, .. } => {
+                    if by == 0 {
+                        self.since_hit = 0.0;
+                        self.hit_head = head;
+                    }
+                    if victim == 0 {
+                        self.since_hurt = 0.0;
+                    }
+                }
+                Event::Kill { by, victim, head } => {
+                    if by == 0 {
+                        self.since_kill = 0.0;
+                    }
+                    let (k, v) = (&self.game.fighters[by], &self.game.fighters[victim]);
+                    self.feed.push(format!("{}|{}|{}|{}|{}", k.name, v.name, k.team, v.team, head as u8));
+                }
+                Event::Spawn { who: 0 } => {
+                    let b = &self.game.fighters[0].body;
+                    self.input.yaw = b.yaw;
+                    self.input.pitch = 0.0;
+                }
+                _ => {}
+            }
+        }
+        self.game.events = events;
     }
 
     /// What the camera sees this frame.
     pub fn view(&self) -> View {
-        let p = &self.player;
+        let me = &self.game.fighters[0];
+        let p = &me.body;
+        // Dead: the camera lifts up and back to look down on where we fell.
+        let (eye, pitch) = if me.alive {
+            (p.eye(), p.pitch)
+        } else {
+            let k = (me.dead_for / 1.2).min(1.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            let back = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * (3.5 * k);
+            let lift = Vec3::Z * (p.eye().z + 2.5 * k);
+            let eye = Vec3::new(p.pos.x, p.pos.y, 0.0) - back + lift;
+            let wall = self.game.world.raycast(p.eye(), (eye - p.eye()).normalize_or_zero(), (eye - p.eye()).length());
+            let eye = match wall {
+                Some(t) => p.eye() + (eye - p.eye()).normalize_or_zero() * (t - 0.3).max(0.0),
+                None => eye,
+            };
+            (eye, p.pitch * (1.0 - k) - 0.55 * k)
+        };
+        let figures = self
+            .game
+            .fighters
+            .iter()
+            .skip(1)
+            .map(|f| {
+                let (clip, time, hold) = if !f.alive {
+                    ("Death", f.dead_for, true)
+                } else {
+                    let v = f.body.vel.truncate();
+                    let fwd = Vec3::new(f.body.yaw.cos(), f.body.yaw.sin(), 0.0).truncate();
+                    let along = v.dot(fwd);
+                    let across = v.perp_dot(fwd);
+                    let firing = f.since_shot < 0.25;
+                    let clip = if v.length() < 0.6 {
+                        if firing { "Idle_Gun_Shoot" } else { "Idle_Gun_Pointing" }
+                    } else if along.abs() >= across.abs() {
+                        if along > 0.0 {
+                            if firing { "Run_Shoot" } else { "Run" }
+                        } else {
+                            "Run_Back"
+                        }
+                    } else if across > 0.0 {
+                        "Run_Right"
+                    } else {
+                        "Run_Left"
+                    };
+                    (clip, self.time, false)
+                };
+                Figure { team: f.team, at: f.body.pos, yaw: f.body.yaw, clip, time, hold }
+            })
+            .collect();
+        let g = &me.gun;
         View {
-            eye: p.eye(),
+            eye,
             yaw: p.yaw,
-            pitch: p.pitch,
+            pitch,
             time: self.time,
             stride: self.stride,
-            pace: if p.on_ground { (p.speed() / afterglow_game::SPRINT_SPEED).min(1.0) } else { 0.0 },
-            figures: self.runners.iter().map(|r| r.figure(self.time)).collect(),
+            pace: if p.on_ground && me.alive { (p.speed() / afterglow_game::SPRINT_SPEED).min(1.0) } else { 0.0 },
+            figures,
+            effects: self.effects.clone(),
+            kick: (1.0 - me.since_shot / 0.12).max(0.0),
+            flash: me.since_shot < 0.04,
+            reload: if g.reloading > 0.0 { 1.0 - g.reloading / RELOAD_TIME } else { 0.0 },
+            no_gun: !me.alive,
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runners_stay_on_their_lanes_and_face_where_they_go() {
-        for r in runners() {
-            for i in 0..200 {
-                let f = r.figure(i as f32 * 0.137);
-                let (lo, hi) = (r.from.min(r.to), r.from.max(r.to));
-                assert!(f.at.cmpge(lo - 1e-3).all() && f.at.cmple(hi + 1e-3).all(), "{:?} off lane", f.at);
-                assert!(f.clip == "Run" || f.clip == "Idle_Gun_Pointing");
-            }
-        }
-    }
+#[cfg(target_arch = "wasm32")]
+fn js_sys_now() -> f64 {
+    now_ms()
 }
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Date, js_name = now)]
+    fn now_ms() -> f64;
+}
+

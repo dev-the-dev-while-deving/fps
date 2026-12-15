@@ -4,6 +4,8 @@
 //! position. Everything here is deterministic for a given sequence of inputs and steps, so the same code can
 //! run in the browser (to predict) and on the server (to decide).
 
+pub mod combat;
+
 use glam::Vec3;
 
 /// A solid axis-aligned box.

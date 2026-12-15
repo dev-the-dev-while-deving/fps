@@ -52,6 +52,19 @@ try {
   console.log(`     from x=${before[0].toFixed(2)} to x=${moving[0].toFixed(2)}, speed ${moving[3].toFixed(2)} m/s`);
   check(before[2] > -0.01 && before[2] < 0.2, "player stands on the street");
   check(moving[0] - before[0] > 3, "holding W (and Shift) walks the player down the street");
+  // Shooting: hold the trigger for a second; the magazine empties shot by shot.
+  await page.evaluate(() => window.afterglow.trigger(true));
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: path.join(out, "firing.png") });
+  await page.evaluate(() => window.afterglow.trigger(false));
+  const ammo = await page.evaluate(() => window.afterglow.game.hud()[1]);
+  check(ammo < 30, `holding the trigger fires (${ammo} rounds left)`);
+  check(await page.evaluate(() => !document.getElementById("hud").hidden), "the HUD shows while playing");
+  // The bots fight on their own: within half a minute somebody scores.
+  await page.waitForFunction(() => { const h = window.afterglow.game.hud(); return h[4] + h[5] > 0; }, null, { timeout: 60000 }).catch(() => {});
+  const hud = await page.evaluate(() => Array.from(window.afterglow.game.hud()));
+  check(hud[4] + hud[5] > 0, `bots fight and score (${hud[4]} : ${hud[5]})`);
+  await page.screenshot({ path: path.join(out, "match.png") });
   // The frame is not blank: plenty of distinct colours.
   const shot = await page.screenshot();
   check(shot.length > 60000, `frame has detail (${shot.length} byte PNG)`);

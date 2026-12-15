@@ -9,16 +9,27 @@
   <body>
     <canvas id="view"></canvas>
     <div id="crosshair" aria-hidden="true"></div>
+    <div id="hitmark" aria-hidden="true"></div>
+    <div id="hurt" aria-hidden="true"></div>
+    <div id="hud" hidden>
+      <div id="score"><span class="us">0</span><span class="to">/ 30</span><span class="them">0</span></div>
+      <div id="feed" aria-live="polite"></div>
+      <div id="health"><div class="bar"><div class="fill"></div></div><span class="num">100</span></div>
+      <div id="ammo"><span class="num">30</span><span class="mag">/ 30</span><div class="reload"></div></div>
+      <div id="banner" role="status"></div>
+      <div id="board" hidden></div>
+    </div>
     <div id="readout" aria-live="off"></div>
     <div id="menu">
       <h1>AFTERGLOW</h1>
       <p class="tag">Neon Avenue &middot; dawn</p>
       <button id="play" disabled>Loading&hellip;</button>
       <p class="keys">
-        <b>WASD</b> move &middot; <b>Mouse</b> look &middot; <b>Space</b> jump &middot; <b>Shift</b> sprint &middot;
-        <b>C</b>/<b>Ctrl</b> crouch &middot; <b>R</b> respawn &middot; <b>Esc</b> menu
+        <b>Click</b> shoot &middot; <b>R</b> reload &middot; <b>WASD</b> move &middot; <b>Mouse</b> look &middot;
+        <b>Space</b> jump &middot; <b>Shift</b> sprint &middot; <b>C</b>/<b>Ctrl</b> crouch &middot; <b>Tab</b> scores &middot;
+        <b>Esc</b> menu
       </p>
-      <p class="note">Milestone 0: walk the street. Matches and shooting come next.</p>
+      <p class="note">Team deathmatch, 5 v 5: you and four cyan bots against five magenta bots. First team to 30 kills wins.<br />Online matches against other players come next.</p>
       <p id="error" role="alert"></p>
     </div>
     <script type="module" src="main.js"></script>
