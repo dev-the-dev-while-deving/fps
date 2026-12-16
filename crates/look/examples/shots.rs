@@ -18,7 +18,7 @@ fn main() {
 
     let sides = std::env::var("SIDES").is_ok();
     // Only the characters.
-    let chars = std::env::var("CHARS").is_ok() || std::env::var("RUN").is_ok();
+    let chars = std::env::var("CHARS").is_ok() || std::env::var("RUN").is_ok() || std::env::var("HERO").is_ok();
     let enemies = vec![
         Figure { team: 1, at: Vec3::new(30.0, -2.0, 0.0), yaw: 3.0, body: 1, clip: "Run", time: 0.2, hold: false, weapon: 0 },
         Figure { team: 1, at: Vec3::new(38.0, 4.0, 0.0), yaw: 3.4, body: 2, clip: "Run_Shoot", time: 0.5, hold: false, weapon: 0 },
@@ -92,6 +92,21 @@ fn main() {
     }
 
     if sides {
+        return;
+    }
+    // HERO: one operative centre stage for the home screen, two squadmates behind, at dawn.
+    if std::env::var("HERO").is_ok() {
+        let figures = vec![
+            Figure { team: 0, at: Vec3::new(20.0, 0.0, 0.0), yaw: 3.14 - 0.35, body: 0, clip: "Idle_Gun_Pointing", time: 0.4, hold: false, weapon: 0 },
+            Figure { team: 0, at: Vec3::new(22.6, -2.2, 0.0), yaw: 3.14 - 0.15, body: 3, clip: "Idle_Gun_Pointing", time: 1.1, hold: false, weapon: 3 },
+            Figure { team: 0, at: Vec3::new(23.0, 2.3, 0.0), yaw: 3.14 + 0.25, body: 2, clip: "Idle_Gun_Pointing", time: 0.7, hold: false, weapon: 1 },
+        ];
+        let v = View { eye: Vec3::ZERO, time: 2.0, figures, no_gun: true, ..Default::default() };
+        let mut scene = look.scene(&v, day_atmo);
+        scene.camera = Camera { eye: Vec3::new(15.2, 0.6, 1.25), target: Vec3::new(20.0, 0.25, 1.05), near: 0.1, far: 700.0, fov_scale: 0.62 };
+        gpu.render(1440, 900, &scene, &day_style);
+        let (px, _) = gpu.render(1440, 900, &scene, &day_style);
+        image::save_buffer(out.join("hero.png"), &px, 1440, 900, image::ExtendedColorType::Rgba8).unwrap();
         return;
     }
     // RUN: the run cycle side on, four moments each, for each clip named in RUN (comma separated).
