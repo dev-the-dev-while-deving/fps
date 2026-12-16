@@ -69,6 +69,18 @@ const GROUND_ACCEL: f32 = 12.0;
 const AIR_ACCEL: f32 = 2.0;
 const FRICTION: f32 = 8.0;
 const MAX_PITCH: f32 = 1.5;
+/// Sliding: entered by crouching at a sprint, at least this fast, for this long, with this little friction.
+pub const SLIDE_SPEED: f32 = 11.0;
+const SLIDE_TIME: f32 = 0.8;
+const SLIDE_FRICTION: f32 = 0.8;
+const SLIDE_COOLDOWN: f32 = 0.6;
+/// Mantling: ledges up to this high above the feet are climbed by jumping into them, rising this fast.
+pub const MANTLE_REACH: f32 = 2.1;
+const MANTLE_SPEED: f32 = 5.0;
+/// Wall-running: most seconds per jump, and how much of gravity still pulls meanwhile.
+pub const WALL_RUN_TIME: f32 = 1.1;
+const WALL_GRAVITY: f32 = 0.2;
+const WALL_KICK: f32 = 5.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Player {
@@ -80,11 +92,34 @@ pub struct Player {
     pub on_ground: bool,
     /// Current height of the body (between crouching and standing).
     pub height: f32,
+    pub moves: Moves,
+}
+
+/// The state of the fancier moves: slide, mantle and wall-run.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Moves {
+    /// Seconds of slide left (negative: cooling down before the next).
+    pub slide: f32,
+    /// The ledge being climbed onto (its height), while mantling.
+    pub mantle: Option<f32>,
+    /// While wall-running: the wall's outward normal. And the wall-run time left before landing again.
+    pub wall: Option<Vec3>,
+    pub wall_left: f32,
+    crouch_was: bool,
+    jump_was: bool,
 }
 
 impl Player {
     pub fn new(pos: Vec3, yaw: f32) -> Self {
-        Self { pos, vel: Vec3::ZERO, yaw, pitch: 0.0, on_ground: false, height: STAND_HEIGHT }
+        Self { pos, vel: Vec3::ZERO, yaw, pitch: 0.0, on_ground: false, height: STAND_HEIGHT, moves: Moves { wall_left: WALL_RUN_TIME, ..Default::default() } }
+    }
+
+    /// Sliding, mantling or wall-running (for animation and the HUD).
+    pub fn sliding(&self) -> bool {
+        self.moves.slide > 0.0
+    }
+    pub fn wall_running(&self) -> bool {
+        self.moves.wall.is_some()
     }
 
     /// Where the eyes are.
@@ -144,7 +179,88 @@ impl Player {
         };
         let target = wish * max_speed;
         let mut flat = self.vel.truncate().extend(0.0);
+        let crouch_pressed = input.crouch && !self.moves.crouch_was;
+        let jump_pressed = input.jump && !self.moves.jump_was;
+        self.moves.crouch_was = input.crouch;
+        self.moves.jump_was = input.jump;
+
+        // Mantle: climbing onto a ledge, straight up then over.
+        if let Some(top) = self.moves.mantle {
+            self.vel = Vec3::ZERO;
+            let up = (top + 0.02 - self.pos.z).min(MANTLE_SPEED * dt);
+            if up > 0.0 && !blocked(world, &self.bounds_at(self.pos + Vec3::Z * up, self.height)) {
+                self.pos.z += up;
+            }
+            if self.pos.z >= top {
+                self.moves.mantle = None;
+                self.vel = fwd * 3.0;
+                self.slide(world, fwd * 0.05, true);
+            } else if up <= 0.0 {
+                self.moves.mantle = None;
+            }
+            return;
+        }
+        if input.jump && input.forward > 0.3 && !crouched {
+            if let Some(top) = self.ledge(world, fwd) {
+                self.moves.mantle = Some(top);
+                self.moves.slide = 0.0;
+                self.moves.wall = None;
+                return;
+            }
+        }
+
+        // Slide: crouch at a sprint for a burst of speed that bleeds away.
+        self.moves.slide += if self.moves.slide < 0.0 { dt } else { 0.0 };
+        if self.on_ground && crouch_pressed && self.moves.slide >= 0.0 && flat.length() > WALK_SPEED + 0.5 {
+            let along = flat.normalize_or(fwd);
+            flat = along * flat.length().max(SLIDE_SPEED);
+            self.moves.slide = SLIDE_TIME;
+        }
+        if self.moves.slide > 0.0 {
+            self.moves.slide -= dt;
+            if !input.crouch || !self.on_ground && self.vel.z > 0.0 {
+                self.moves.slide = self.moves.slide.min(0.0);
+            }
+            if self.moves.slide <= 0.0 {
+                self.moves.slide = -SLIDE_COOLDOWN;
+            }
+        }
+        let sliding = self.moves.slide > 0.0;
+
+        // Wall-run: in the air at speed beside a wall, running along it.
         if self.on_ground {
+            self.moves.wall_left = WALL_RUN_TIME;
+            self.moves.wall = None;
+        } else if self.moves.wall.is_none() && self.moves.wall_left > 0.0 && input.forward > 0.3 && flat.length() > WALK_SPEED {
+            self.moves.wall = self.wall_beside(world, flat);
+        }
+        if let Some(n) = self.moves.wall {
+            self.moves.wall_left -= dt;
+            let still = self.wall_beside(world, flat) == Some(n);
+            if jump_pressed {
+                // Kick off the wall: up and away.
+                flat += n * WALL_KICK;
+                self.vel.z = JUMP_SPEED * 0.9;
+                self.moves.wall = None;
+                self.moves.wall_left = 0.0;
+            } else if !still || self.moves.wall_left <= 0.0 || input.forward <= 0.3 {
+                self.moves.wall = None;
+            } else {
+                // Along the wall, at least a brisk run.
+                let along = (flat - n * flat.dot(n)).normalize_or(fwd);
+                flat = along * flat.length().max(SPRINT_SPEED);
+                self.vel.z = self.vel.z.max(-1.0);
+            }
+        }
+
+        if sliding {
+            let speed = flat.length();
+            if speed > 0.0 {
+                flat *= (speed - SLIDE_FRICTION * speed.max(1.0) * dt).max(0.0) / speed;
+            }
+            // A little steering.
+            flat += (wish * flat.length() - flat).clamp_length_max(1.5 * dt);
+        } else if self.on_ground {
             // Friction then acceleration towards the wished velocity.
             let speed = flat.length();
             if speed > 0.0 {
@@ -162,14 +278,52 @@ impl Player {
         self.vel.x = flat.x;
         self.vel.y = flat.y;
 
-        if self.on_ground && input.jump && !crouched {
+        if self.on_ground && input.jump && (!crouched || sliding) {
+            // Jumping out of a slide keeps its speed.
             self.vel.z = JUMP_SPEED;
             self.on_ground = false;
+            self.moves.slide = self.moves.slide.min(0.0);
         }
-        self.vel.z -= GRAVITY * dt;
+        self.vel.z -= GRAVITY * dt * if self.moves.wall.is_some() { WALL_GRAVITY } else { 1.0 };
 
         let was_on_ground = self.on_ground;
         self.slide(world, self.vel * dt, was_on_ground);
+    }
+
+    /// A ledge ahead within reach that there is room to stand on: its height.
+    fn ledge(&self, world: &World, fwd: Vec3) -> Option<f32> {
+        let ahead = self.bounds_at(self.pos + fwd * 0.3, self.height);
+        if !blocked(world, &ahead) {
+            return None;
+        }
+        let top = world
+            .boxes
+            .iter()
+            .filter(|w| w.overlaps(&ahead))
+            .map(|w| w.max.z)
+            .fold(f32::MIN, f32::max);
+        let rise = top - self.pos.z;
+        if rise <= STEP || rise > MANTLE_REACH {
+            return None;
+        }
+        let on = self.bounds_at(Vec3::new(self.pos.x, self.pos.y, top + 0.01) + fwd * 0.45, self.height);
+        let up = self.bounds_at(Vec3::new(self.pos.x, self.pos.y, top + 0.01), self.height);
+        (!blocked(world, &on) && !blocked(world, &up)).then_some(top)
+    }
+
+    /// The outward normal of a wall right beside the player (left or right of `flat`, the way they move).
+    fn wall_beside(&self, world: &World, flat: Vec3) -> Option<Vec3> {
+        let along = flat.normalize_or_zero();
+        let side = Vec3::new(-along.y, along.x, 0.0);
+        for s in [side, -side] {
+            let probe = self.bounds_at(self.pos + s * 0.25 + Vec3::Z * 0.3, self.height - 0.6);
+            if blocked(world, &probe) {
+                // Axis-aligned walls: the normal is the axis the probe went along, pointing back.
+                let n = if s.x.abs() > s.y.abs() { Vec3::new(-s.x.signum(), 0.0, 0.0) } else { Vec3::new(0.0, -s.y.signum(), 0.0) };
+                return Some(n);
+            }
+        }
+        None
     }
 
     /// Move by `d`, one axis at a time, stopping at boxes and stepping up low ledges.
@@ -330,5 +484,80 @@ mod tests {
         run(&mut p, &w, Input { crouch: true, ..walk(0.0) }, 2.0);
         run(&mut p, &w, Input::default(), 0.5);
         assert!((p.height - STAND_HEIGHT).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_slide_out_of_a_sprint_goes_further_than_running() {
+        let w = World::default();
+        let sprint = Input { sprint: true, ..walk(0.0) };
+        let mut a = Player::new(Vec3::ZERO, 0.0);
+        run(&mut a, &w, sprint, 1.5);
+        let mut b = a.clone();
+        let start = a.pos.x;
+        // Crouch while sprinting: a burst that bleeds away.
+        run(&mut a, &w, Input { crouch: true, ..sprint }, 0.4);
+        assert!(a.sliding(), "sliding");
+        let slid = a.pos.x - start;
+        run(&mut b, &w, sprint, 0.4);
+        assert!(slid > b.pos.x - start + 0.5, "slid {slid}, ran {}", b.pos.x - start);
+        // It ends, then you are crouched at crouch speed.
+        run(&mut a, &w, Input { crouch: true, ..sprint }, 1.5);
+        assert!(!a.sliding() && (a.speed() - CROUCH_SPEED).abs() < 0.1, "{}", a.speed());
+        // Crouching from a walk is no slide.
+        let mut c = Player::new(Vec3::ZERO, 0.0);
+        run(&mut c, &w, walk(0.0), 1.0);
+        run(&mut c, &w, Input { crouch: true, ..walk(0.0) }, 0.1);
+        assert!(!c.sliding());
+    }
+
+    #[test]
+    fn holding_jump_at_a_chest_high_wall_climbs_onto_it() {
+        let wall = Aabb::new(Vec3::new(1.0, -3.0, 0.0), Vec3::new(4.0, 3.0, 1.6));
+        let w = World { boxes: vec![wall] };
+        let mut p = Player::new(Vec3::ZERO, 0.0);
+        run(&mut p, &w, Input::default(), 0.2);
+        run(&mut p, &w, Input { jump: true, ..walk(0.0) }, 1.5);
+        run(&mut p, &w, walk(0.0), 0.3);
+        assert!(p.pos.z > 1.59 && p.pos.x > 1.0, "{:?}", p.pos);
+        // Too tall to reach: stays below.
+        let tall = Aabb::new(Vec3::new(1.0, -3.0, 0.0), Vec3::new(4.0, 3.0, 3.5));
+        let w = World { boxes: vec![tall] };
+        let mut p = Player::new(Vec3::ZERO, 0.0);
+        run(&mut p, &w, Input::default(), 0.2);
+        run(&mut p, &w, Input { jump: true, ..walk(0.0) }, 1.5);
+        assert!(p.pos.x < 1.0, "{:?}", p.pos);
+    }
+
+    #[test]
+    fn running_along_a_wall_in_the_air_keeps_you_up() {
+        // A long wall on the left (+y side) of a run along +x.
+        let wall = Aabb::new(Vec3::new(-5.0, 0.5, 0.0), Vec3::new(60.0, 1.5, 6.0));
+        let w = World { boxes: vec![wall] };
+        let sprint = Input { sprint: true, ..walk(0.0) };
+        let air_time = |wall_run: bool| {
+            let mut p = Player::new(Vec3::new(0.0, if wall_run { 0.5 - RADIUS - 0.05 } else { -4.0 }, 0.0), 0.0);
+            run(&mut p, &w, sprint, 1.0);
+            p.step(&w, &Input { jump: true, ..sprint }, DT);
+            let mut t = DT;
+            let mut ran = false;
+            while !p.on_ground && t < 4.0 {
+                p.step(&w, &sprint, DT);
+                ran |= p.wall_running();
+                t += DT;
+            }
+            (t, ran)
+        };
+        let (plain, ran0) = air_time(false);
+        let (along, ran1) = air_time(true);
+        assert!(!ran0 && ran1);
+        assert!(along > plain + 0.3, "wall {along}, plain {plain}");
+        // Jumping off the wall pushes away from it.
+        let mut p = Player::new(Vec3::new(0.0, 0.5 - RADIUS - 0.05, 0.0), 0.0);
+        run(&mut p, &w, sprint, 1.0);
+        p.step(&w, &Input { jump: true, ..sprint }, DT);
+        run(&mut p, &w, sprint, 0.3);
+        assert!(p.wall_running());
+        p.step(&w, &Input { jump: true, ..sprint }, DT);
+        assert!(!p.wall_running() && p.vel.y < -3.0, "{:?}", p.vel);
     }
 }

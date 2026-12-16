@@ -148,7 +148,7 @@ impl Match {
                 }
                 continue;
             }
-            f.body = Player { pos: host, vel: Vec3::from(n.vel), yaw: n.yaw, pitch: n.pitch, on_ground: n.on_ground, height: n.height };
+            f.body = Player { pos: host, vel: Vec3::from(n.vel), yaw: n.yaw, pitch: n.pitch, on_ground: n.on_ground, height: n.height, moves: f.body.moves };
         }
         s.events
             .iter()
