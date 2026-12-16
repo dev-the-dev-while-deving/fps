@@ -18,7 +18,7 @@ fn main() {
 
     let sides = std::env::var("SIDES").is_ok();
     // Only the characters.
-    let chars = std::env::var("CHARS").is_ok();
+    let chars = std::env::var("CHARS").is_ok() || std::env::var("RUN").is_ok();
     let enemies = vec![
         Figure { team: 1, at: Vec3::new(30.0, -2.0, 0.0), yaw: 3.0, body: 1, clip: "Run", time: 0.2, hold: false, weapon: 0 },
         Figure { team: 1, at: Vec3::new(38.0, 4.0, 0.0), yaw: 3.4, body: 2, clip: "Run_Shoot", time: 0.5, hold: false, weapon: 0 },
@@ -92,6 +92,40 @@ fn main() {
     }
 
     if sides {
+        return;
+    }
+    // RUN: the run cycle side on, four moments each, for each clip named in RUN (comma separated).
+    if let Ok(clips) = std::env::var("RUN") {
+        // RUNFRAMES=n: n frames 1/25 s apart (all four in step), for a moving picture.
+        if let Some(n) = std::env::var("RUNFRAMES").ok().and_then(|n| n.parse::<usize>().ok()) {
+            for clip in clips.split(',') {
+                let clip: &'static str = Box::leak(clip.to_string().into_boxed_str());
+                for f in 0..n {
+                    let figures = (0..4)
+                        .map(|k| Figure { team: k % 2, at: Vec3::new(20.0 + k as f32 * 1.6, k as f32 * 0.9 - 1.35, 0.0), yaw: 0.0, body: k, clip, time: f as f32 * 0.04 + k as f32 * 0.11, hold: false, weapon: [0, 3, 1, 5][k] })
+                        .collect();
+                    let v = View { eye: Vec3::ZERO, time: 2.0, figures, no_gun: true, ..Default::default() };
+                    let mut scene = look.scene(&v, day_atmo);
+                    scene.camera = Camera { eye: Vec3::new(28.5, -4.5, 1.6), target: Vec3::new(22.4, 0.0, 0.9), near: 0.1, far: 700.0, fov_scale: 0.62 };
+                    gpu.render(960, 540, &scene, &day_style);
+                    let (px, _) = gpu.render(960, 540, &scene, &day_style);
+                    image::save_buffer(out.join(format!("frame-{clip}-{f:03}.png")), &px, 960, 540, image::ExtendedColorType::Rgba8).unwrap();
+                }
+            }
+            return;
+        }
+        for clip in clips.split(',') {
+            let clip: &'static str = Box::leak(clip.to_string().into_boxed_str());
+            let figures = (0..4)
+                .map(|k| Figure { team: k % 2, at: Vec3::new(20.0 + k as f32 * 1.5, 0.0, 0.0), yaw: 0.0, body: k, clip, time: std::env::var("RUNT").ok().and_then(|t| t.parse().ok()).unwrap_or(k as f32 * 0.17), hold: false, weapon: 0 })
+                .collect();
+            let v = View { eye: Vec3::ZERO, time: 2.0, figures, no_gun: true, ..Default::default() };
+            let mut scene = look.scene(&v, day_atmo);
+            scene.camera = Camera { eye: Vec3::new(22.25, -7.5, 1.2), target: Vec3::new(22.25, 0.0, 0.95), near: 0.1, far: 700.0, fov_scale: 0.6 };
+            gpu.render(1280, 720, &scene, &day_style);
+            let (px, _) = gpu.render(1280, 720, &scene, &day_style);
+            image::save_buffer(out.join(format!("run-{clip}.png")), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();
+        }
         return;
     }
     // One operative told to face +x, seen from +x by day: its front should face the camera.

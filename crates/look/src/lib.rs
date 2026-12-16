@@ -92,7 +92,44 @@ pub fn character(c: &Character, team: usize, anim: &Model) -> Result<Model, Stri
     };
     let mut m = Model::from_glb_with(c.glb, &recolour, &[], c.accent)?;
     m.borrow_clips(anim);
+    m.borrow_clips_named(moves(), &|n| ual_bone(n));
     Ok(m)
+}
+
+/// Locomotion clips from Quaternius's Universal Animation Library (CC0), cut down to the node tree and the
+/// clips the game plays (see LICENSES.md).
+pub const MOVES_GLB: &[u8] = include_bytes!("../../../assets/models/UAL1_moves.glb");
+
+fn moves() -> &'static Model {
+    static M: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
+    M.get_or_init(|| Model::from_glb(MOVES_GLB).expect("UAL1_moves.glb loads"))
+}
+
+/// The Universal Animation Library's bone for each of the modular characters' bones.
+fn ual_bone(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Hips" => "pelvis",
+        "Abdomen" => "spine_01",
+        "Torso" => "spine_02",
+        "Chest" => "spine_03",
+        "Neck" => "neck_01",
+        "Head" => "Head",
+        "Shoulder.L" => "clavicle_l",
+        "UpperArm.L" => "upperarm_l",
+        "LowerArm.L" => "lowerarm_l",
+        "Hand.L" => "hand_l",
+        "Shoulder.R" => "clavicle_r",
+        "UpperArm.R" => "upperarm_r",
+        "LowerArm.R" => "lowerarm_r",
+        "Hand.R" => "hand_r",
+        "UpperLeg.L" => "thigh_l",
+        "LowerLeg.L" => "calf_l",
+        "Foot.L" => "foot_l",
+        "UpperLeg.R" => "thigh_r",
+        "LowerLeg.R" => "calf_r",
+        "Foot.R" => "foot_r",
+        _ => return None,
+    })
 }
 
 /// An animated model uploaded to the renderer: the model and one mesh per piece.

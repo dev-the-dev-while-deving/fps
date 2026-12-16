@@ -273,6 +273,12 @@ impl Model {
     /// even where the two rigs' bones point their local axes differently. The hips' movement is scaled by how
     /// much taller or shorter this model's hips are. Bones this model lacks are skipped.
     pub fn borrow_clips(&mut self, from: &Model) {
+        self.borrow_clips_named(from, &|n| Some(n));
+    }
+
+    /// [`Model::borrow_clips`] from a rig whose bones have other names: `source` gives the source bone's name
+    /// for each of this model's bones (None for a bone to leave alone).
+    pub fn borrow_clips_named(&mut self, from: &Model, source: &dyn Fn(&str) -> Option<&str>) {
         let src_rest = globals(&from.rest, &from.parents);
         let dst_rest = globals(&self.rest, &self.parents);
         let rot = |m: &Mat4| m.to_scale_rotation_translation().1;
@@ -280,14 +286,32 @@ impl Model {
         let n = self.names.len();
         // Target bone -> source bone.
         let src_of: Vec<Option<usize>> =
-            (0..n).map(|i| from.node(&self.names[i]).filter(|_| !self.names[i].is_empty())).collect();
+            (0..n).map(|i| source(&self.names[i]).and_then(|s| from.node(s)).filter(|_| !self.names[i].is_empty())).collect();
         // How each target bone must turn, at rest, to point the way its source bone points at rest (the two rigs
         // rest in different poses: the operative with arms down, the modular characters in a T).
         let mut align: Vec<Option<Quat>> = vec![None; n];
         for i in 0..n {
             let Some(j) = src_of[i] else { continue };
-            let child = (0..n).find(|&k| self.parents[k] == Some(i) && src_of[k].is_some_and(|m| from.parents[m] == Some(j)));
-            if let Some(k) = child {
+            let kids: Vec<usize> =
+                (0..n).filter(|&k| self.parents[k] == Some(i) && src_of[k].is_some_and(|m| from.parents[m] == Some(j))).collect();
+            // With two matched children (the hips: spine and a leg; the chest: neck and a shoulder) the two give
+            // the bone's whole turn, twist included; with one, only the way it points.
+            if kids.len() >= 2 {
+                let dir = |g: &[Mat4], a: usize, b: usize| (pos(&g[b]) - pos(&g[a])).normalize_or_zero();
+                let frame = |p: Vec3, q: Vec3| {
+                    let z = p.cross(q).normalize_or_zero();
+                    Quat::from_mat3(&glam::Mat3::from_cols(p, z.cross(p), z))
+                };
+                let (k0, k1) = (kids[0], kids[1]);
+                let (m0, m1) = (src_of[k0].unwrap(), src_of[k1].unwrap());
+                let fd = frame(dir(&dst_rest, i, k0), dir(&dst_rest, i, k1));
+                let fs = frame(dir(&src_rest, j, m0), dir(&src_rest, j, m1));
+                if fd.is_finite() && fs.is_finite() && dir(&dst_rest, i, k0).cross(dir(&dst_rest, i, k1)).length() > 0.05 {
+                    align[i] = Some((fs * fd.inverse()).normalize());
+                    continue;
+                }
+            }
+            if let Some(&k) = kids.first() {
                 let m = src_of[k].unwrap();
                 let d_dst = (pos(&dst_rest[k]) - pos(&dst_rest[i])).normalize_or_zero();
                 let d_src = (pos(&src_rest[m]) - pos(&src_rest[j])).normalize_or_zero();
@@ -328,14 +352,19 @@ impl Model {
                 self.rest.push(Trs { t: lt, r: lr, s: ls });
             }
         }
-        let height = |m: &Model, g: &[Mat4]| m.node("Hips").map(|i| pos(&g[i]).y).unwrap_or(1.0).max(1e-3);
-        let scale = height(self, &dst_rest) / height(from, &src_rest);
-        let (src_hips, dst_hips) = (from.node("Hips"), self.node("Hips"));
+        let src_hips = source("Hips").and_then(|h| from.node(h));
+        let dst_hips = self.node("Hips");
+        let height = |i: Option<usize>, g: &[Mat4]| i.map(|i| pos(&g[i]).y).unwrap_or(1.0).max(1e-3);
+        let scale = height(dst_hips, &dst_rest) / height(src_hips, &src_rest);
+        let follow: Vec<usize> = (0..n)
+            .filter(|&i| src_of[i].is_some_and(|j| src_hips.is_some() && from.parents[j] == src_hips) && self.parents[i] != dst_hips)
+            .collect();
         for c in &from.clips {
             let frames = ((c.duration * 30.0).ceil() as usize).max(1) + 1;
             let times: Vec<f32> = (0..frames).map(|k| c.duration * k as f32 / (frames - 1) as f32).collect();
             let mut rots: Vec<Vec<Quat>> = vec![Vec::with_capacity(frames); n];
             let mut hips_t = Vec::with_capacity(frames);
+            let mut follow_t: Vec<Vec<Vec3>> = vec![Vec::with_capacity(frames); follow.len()];
             for &t in &times {
                 let src = globals(&from.local_at(c, t), &from.parents);
                 // The target's global turn per bone, parents first.
@@ -384,6 +413,15 @@ impl Model {
                     let world = pos(&dst_rest[h]) + moved;
                     let parent = self.parents[h].map(|p| dst_rest[p]).unwrap_or(Mat4::IDENTITY);
                     hips_t.push(parent.inverse().transform_point3(world));
+                    // Bones the source hangs on its hips but this rig does not (some kits hang the legs on the
+                    // root) are carried along with the hips.
+                    let hs = dst_rest[h].to_scale_rotation_translation().0;
+                    let hips_now = Mat4::from_scale_rotation_translation(hs, dst[h].unwrap_or(Quat::IDENTITY), world);
+                    for (k, &b) in follow.iter().enumerate() {
+                        let at = hips_now.transform_point3(dst_rest[h].inverse().transform_point3(pos(&dst_rest[b])));
+                        let parent = self.parents[b].map(|p| dst_rest[p]).unwrap_or(Mat4::IDENTITY);
+                        follow_t[k].push(parent.inverse().transform_point3(at));
+                    }
                 }
             }
             let _ = rot;
@@ -396,6 +434,11 @@ impl Model {
             if let Some(h) = dst_hips {
                 if !hips_t.is_empty() {
                     channels.push(Channel { node: h, times: times.clone(), track: Track::T(hips_t) });
+                }
+            }
+            for (k, &b) in follow.iter().enumerate() {
+                if !follow_t[k].is_empty() {
+                    channels.push(Channel { node: b, times: times.clone(), track: Track::T(std::mem::take(&mut follow_t[k])) });
                 }
             }
             self.clips.retain(|k| k.name != c.name);
@@ -487,6 +530,10 @@ impl Model {
             let moved = held_frame(GLTF_TO_WORLD * g[weapon]);
             held.w_axis = moved.w_axis;
         }
+        // Whatever the clip does with the hand (a jog swings it), the gun stays level and points where the
+        // figure faces, as a player aiming would hold it.
+        let (scale, _, at) = held.to_scale_rotation_translation();
+        held = Mat4::from_scale_rotation_translation(scale, Quat::IDENTITY, at);
         let target = to_gltf.transform_point3(held.transform_point3(grip));
         self.reach(&mut local, &g, arm, target);
         let g = globals(&local, &self.parents);

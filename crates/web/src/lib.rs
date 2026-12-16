@@ -745,20 +745,25 @@ impl Game {
                     let along = v.dot(fwd);
                     let across = v.perp_dot(fwd);
                     let firing = f.since_shot < 0.25;
-                    let clip = if v.length() < 0.6 {
-                        if firing { "Idle_Gun_Shoot" } else { "Idle_Gun_Pointing" }
+                    let t = self.time + i as f32 * 0.37;
+                    let low = f.body.height < 1.5;
+                    // Legs and body from the Universal Animation Library; the arms are posed onto the gun after.
+                    let (clip, t) = if !f.body.on_ground && f.body.moves.wall.is_none() {
+                        ("Jump_Loop", t)
+                    } else if v.length() < 0.6 {
+                        if low { ("Crouch_Idle_Loop", t) } else if firing { ("Idle_Gun_Shoot", t) } else { ("Idle_Gun_Pointing", t) }
+                    } else if low {
+                        ("Crouch_Fwd_Loop", if along < -0.3 { -t } else { t })
                     } else if along.abs() >= across.abs() {
-                        if along > 0.0 {
-                            if firing { "Run_Shoot" } else { "Run" }
-                        } else {
-                            "Run_Back"
-                        }
+                        let clip = if v.length() > 6.5 { "Sprint_Loop" } else { "Jog_Fwd_Loop" };
+                        // Backing off: the jog played in reverse.
+                        (clip, if along > 0.0 { t } else { -t })
                     } else if across > 0.0 {
-                        "Run_Right"
+                        ("Run_Right", t)
                     } else {
-                        "Run_Left"
+                        ("Run_Left", t)
                     };
-                    (clip, self.time + i as f32 * 0.37, false)
+                    (clip, t, false)
                 };
                 Figure { team: self.side(i), body: i % afterglow_look::CHARACTERS.len(), at: f.body.pos, yaw: f.body.yaw, clip, time, hold, weapon: f.weapon }
             })
