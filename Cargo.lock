@@ -62,7 +62,6 @@ dependencies = [
 [[package]]
 name = "apex-render"
 version = "0.1.0"
-source = "git+https://github.com/dev-the-dev-while-deving/apex-garage?rev=abfa3b80ffd10099192b7a8d3fb20810e6795439#abfa3b80ffd10099192b7a8d3fb20810e6795439"
 dependencies = [
  "apex-spec",
  "bytemuck",
@@ -76,7 +75,6 @@ dependencies = [
 [[package]]
 name = "apex-spec"
 version = "0.1.0"
-source = "git+https://github.com/dev-the-dev-while-deving/apex-garage?rev=abfa3b80ffd10099192b7a8d3fb20810e6795439#abfa3b80ffd10099192b7a8d3fb20810e6795439"
 dependencies = [
  "schemars",
  "serde",

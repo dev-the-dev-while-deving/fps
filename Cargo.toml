@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/game", "crates/look", "crates/web"]
+members = ["crates/game", "crates/look", "crates/web", "vendor/apex-render", "vendor/apex-spec"]
+# `cargo test` runs the game's own tests; the copied renderer's tests stayed behind in apex-garage.
+default-members = ["crates/game", "crates/look", "crates/web"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,8 +12,12 @@ publish = false
 
 [workspace.dependencies]
 glam = "0.30"
-# The renderer and its look come straight from apex-garage, pinned to a commit so both games move on purpose.
-apex-render = { git = "https://github.com/dev-the-dev-while-deving/apex-garage", rev = "abfa3b80ffd10099192b7a8d3fb20810e6795439" }
+# The renderer and its look, copied from apex-garage (see vendor/README.md). They are ours to change here now.
+apex-render = { path = "vendor/apex-render" }
+apex-spec = { path = "vendor/apex-spec" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1.0"
 afterglow-game = { path = "crates/game" }
 afterglow-look = { path = "crates/look" }
 
