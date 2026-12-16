@@ -80,6 +80,8 @@ pub const SWITCH_TIME: f32 = 0.35;
 const MOVE_SPREAD: f32 = 0.012;
 pub const HEALTH: f32 = 100.0;
 pub const RESPAWN: f32 = 3.0;
+/// Spawn protection, s.
+pub const SHIELD: f32 = 1.5;
 /// Health comes back after this long without being hit, at REGEN a second.
 const REGEN_DELAY: f32 = 4.0;
 const REGEN: f32 = 25.0;
@@ -190,6 +192,8 @@ pub struct Fighter {
     /// Seconds since this fighter last fired and was last hit.
     pub since_shot: f32,
     pub since_hurt: f32,
+    /// Seconds of spawn protection left: no damage taken until it runs out or they fire.
+    pub shield: f32,
     pub brain: Option<Brain>,
 }
 
@@ -212,6 +216,7 @@ impl Fighter {
             deaths: 0,
             since_shot: 10.0,
             since_hurt: 10.0,
+            shield: 0.0,
             brain: bot.map(|skill| Brain { skill, ..Default::default() }),
         }
     }
@@ -438,6 +443,7 @@ impl Match {
         f.guns = WEAPONS.map(|w| Gun::full(&w));
         f.switching = 0.0;
         f.since_hurt = 10.0;
+        f.shield = SHIELD;
         if let Some(b) = &mut f.brain {
             b.target = None;
             // Bots carry one favourite gun each life.
@@ -452,6 +458,7 @@ impl Match {
             let f = &mut self.fighters[i];
             f.since_shot += dt;
             f.since_hurt += dt;
+            f.shield = (f.shield - dt).max(0.0);
             if !f.alive {
                 f.dead_for += dt;
                 f.respawn_in -= dt;
@@ -508,6 +515,7 @@ impl Match {
     fn fire(&mut self, i: usize) {
         let (from, dir, spread, w) = {
             let f = &mut self.fighters[i];
+            f.shield = 0.0;
             let w = WEAPONS[f.weapon];
             let aiming = f.aiming;
             let moving = (f.body.speed() / crate::SPRINT_SPEED).min(1.0) + if f.body.on_ground { 0.0 } else { 1.0 };
@@ -565,6 +573,9 @@ impl Match {
 
     fn damage(&mut self, by: usize, victim: usize, amount: f32, head: bool) {
         let v = &mut self.fighters[victim];
+        if v.shield > 0.0 {
+            return;
+        }
         v.health -= amount;
         v.since_hurt = 0.0;
         self.events.push(Event::Hit { by, victim, damage: amount, head });
@@ -817,6 +828,7 @@ mod tests {
         let e = 1;
         m.fighters[e].alive = true;
         m.fighters[e].brain = None;
+        m.fighters[e].shield = 0.0;
         m.fighters[e].body = Player::new(Vec3::new(13.0, 0.0, 0.0), 0.0);
         m.fighters[e].body.on_ground = true;
         m.fighters[0].body = Player::new(Vec3::new(3.0, 0.0, 0.0), 0.0);
@@ -912,6 +924,7 @@ mod tests {
         let e = 1;
         m.fighters[e].alive = true;
         m.fighters[e].brain = None;
+        m.fighters[e].shield = 0.0;
         m.fighters[e].body = Player::new(Vec3::new(6.0, 0.0, 0.0), 0.0);
         m.fighters[0].body = Player::new(Vec3::new(3.0, 0.0, 0.0), 0.0);
         m.fighters[0].weapon = SCATTERGUN;
@@ -919,6 +932,18 @@ mod tests {
         m.step(1.0 / 60.0);
         assert_eq!(m.events.iter().filter(|e| matches!(e, Event::Shot { .. })).count(), 8);
         assert!(!m.fighters[e].alive, "a point-blank blast kills");
+    }
+
+    #[test]
+    fn spawn_protection_holds_until_it_runs_out_or_they_fire() {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 9);
+        assert!(m.fighters[1].shield > 0.0);
+        m.damage(0, 1, 50.0, false);
+        assert_eq!(m.fighters[1].health, HEALTH, "a fresh spawn takes no damage");
+        m.fighters[1].shield = 0.0;
+        m.damage(0, 1, 50.0, false);
+        assert_eq!(m.fighters[1].health, HEALTH - 50.0);
     }
 
     #[test]

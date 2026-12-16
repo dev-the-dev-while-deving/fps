@@ -2,6 +2,7 @@
 //! first-person gun, and the camera.
 
 pub mod map;
+mod maps;
 pub mod model;
 
 use apex_render::{

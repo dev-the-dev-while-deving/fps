@@ -89,6 +89,14 @@ try {
   // The frame is not blank: plenty of distinct colours.
   const shot = await page.screenshot();
   check(shot.length > 60000, `frame has detail (${shot.length} byte PNG)`);
+  // Every map loads and the player stands on it.
+  for (const id of ["freight", "plaza", "underpass", "rooftops", "neon"]) {
+    await page.evaluate((id) => { window.afterglow.setup("ffa", id); window.afterglow.play(); }, id);
+    await page.waitForTimeout(800);
+    const st = await page.evaluate(() => Array.from(window.afterglow.game.status()));
+    await page.screenshot({ path: path.join(out, `map-${id}.png`) });
+    check(Math.abs(st[2]) < 0.5, `${id} loads and the player stands on it (z ${st[2].toFixed(2)})`);
+  }
   check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
 } catch (e) {
   check(false, String(e));

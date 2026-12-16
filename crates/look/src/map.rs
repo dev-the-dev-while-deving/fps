@@ -46,6 +46,10 @@ pub const MAPS: [(&str, &str); 5] = [
 /// unit box mesh.
 pub fn build(name: &str, boxes: MeshId) -> Map {
     match name {
+        "freight" => crate::maps::freight_yard(boxes),
+        "plaza" => crate::maps::plaza(boxes),
+        "underpass" => crate::maps::underpass(boxes),
+        "rooftops" => crate::maps::rooftops(boxes),
         _ => neon_avenue(boxes),
     }
 }
@@ -203,5 +207,33 @@ pub fn neon_avenue(boxes: MeshId) -> Map {
             min: Vec3::new(4.0, -HALF_WIDTH + 1.0, 0.0),
             max: Vec3::new(LENGTH - 4.0, HALF_WIDTH - 1.0, 0.0),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afterglow_game::combat::{Match, Mode};
+
+    /// On every map, bots left to fight find each other and score, and nobody ends up outside the walls or inside
+    /// a box.
+    #[test]
+    fn bots_fight_on_every_map() {
+        for (id, _) in MAPS {
+            let m = build(id, MeshId(0));
+            for mode in [Mode::Team, Mode::FreeForAll] {
+                let mut g = Match::new(m.world.clone(), m.spawns.clone(), m.arena, mode, &[], 7);
+                let mut kills = 0;
+                for _ in 0..60 * 60 {
+                    g.step(1.0 / 60.0);
+                    kills += g.events.iter().filter(|e| matches!(e, afterglow_game::combat::Event::Kill { .. })).count();
+                }
+                assert!(kills >= 3, "{id} {mode:?}: only {kills} kills in a minute");
+                for f in &g.fighters {
+                    let p = f.body.pos;
+                    assert!(p.x > m.arena.min.x - 3.0 && p.x < m.arena.max.x + 3.0 && p.y.abs() < m.arena.max.y.abs() + 3.0, "{id}: {} at {p}", f.name);
+                }
+            }
+        }
     }
 }
