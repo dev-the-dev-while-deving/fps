@@ -107,3 +107,22 @@ button[hidden] { display: none; }
 }
 #scope::after { content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--magenta); box-shadow: 0 0 6px var(--magenta); }
 #scope[hidden] { display: none; }
+
+#round { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); display: flex; gap: 14px; font-size: 13px; letter-spacing: 0.1em; text-transform: uppercase; background: #0007; padding: 3px 10px; border-radius: 3px; }
+#round[hidden] { display: none; }
+#round .credits { color: var(--dawn); }
+#radar { position: absolute; top: 14px; left: 14px; width: 150px; height: 150px; }
+#streak { position: absolute; left: 18px; bottom: 60px; font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: #fffa; display: flex; flex-direction: column; gap: 3px; }
+#streak .ready { color: var(--dawn); }
+#notice { position: absolute; top: 24%; left: 50%; transform: translateX(-50%); font-size: 20px; letter-spacing: 0.14em; text-align: center; white-space: pre-line; text-shadow: 0 0 8px #000; transition: opacity 0.4s; }
+#buy { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: #0d0f1aee; padding: 14px 22px; border-radius: 6px; min-width: 360px; border: 1px solid #ffb07055; }
+#buy[hidden] { display: none; }
+#buy h2 { margin: 0 0 8px; font-size: 18px; letter-spacing: 0.15em; display: flex; justify-content: space-between; }
+#buy h2 .credits { color: var(--dawn); }
+#buy ol { list-style: none; margin: 0; padding: 0; }
+#buy li { display: grid; grid-template-columns: 26px 1fr auto auto; gap: 10px; padding: 4px 6px; font-size: 14px; border-radius: 3px; }
+#buy li .key { color: var(--dawn); }
+#buy li .kind { color: #fff7; font-size: 11px; text-transform: uppercase; align-self: center; }
+#buy li.owned { background: #2ad8ff22; }
+#buy li.dear { opacity: 0.4; }
+#buy .hint { font-size: 12px; color: #fff9; margin: 10px 0 0; }

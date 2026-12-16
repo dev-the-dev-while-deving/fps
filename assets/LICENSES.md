@@ -6,13 +6,13 @@ Every model in `assets/models/` is by [Quaternius](https://quaternius.com) and r
 | File | Pack | Source |
 | --- | --- | --- |
 | `operative.glb` (the kit's "Cyberpunk Character") | Cyberpunk Game Kit | https://quaternius.com/packs/cyberpunkgamekit.html |
-| `AC.glb`, `AC_Stacked.glb`, `Fence.glb`, `Light_Street_1.glb`, `Pipe_1.glb`, `Lootbox.glb`, `Door.glb` | Cyberpunk Game Kit | https://quaternius.com/packs/cyberpunkgamekit.html |
+| `AC.glb`, `AC_Stacked.glb`, `Fence.glb`, `Light_Street_1.glb`, `Pipe_1.glb`, `Lootbox.glb`, `Door.glb`, `Enemy_Flying.glb` (the recon drone) | Cyberpunk Game Kit | https://quaternius.com/packs/cyberpunkgamekit.html |
 | `Swat.glb`, `Spacesuit.glb` | Ultimate Modular Men | https://quaternius.com/packs/ultimatemodularcharacters.html |
 | `Soldier.glb`, `SciFi.glb` | Ultimate Modular Women | https://quaternius.com/packs/ultimatemodularwomen.html |
-| `AR_1.glb`, `SMG_1.glb`, `Sniper_1.glb`, `Pistol_1.glb`, `Grenade_1.glb` (the Scattergun) | Sci-Fi Modular Gun Pack | https://quaternius.com/packs/scifimodularguns.html |
+| `AR_1.glb`, `SMG_1.glb`, `Sniper_1.glb`, `Pistol_1.glb`, `Grenade_1.glb` (the Scattergun), `AR_4.glb` (Breach Rifle), `Sniper_2.glb` (Marksman DMR), `Pistol_3.glb` (Hand Cannon) | Sci-Fi Modular Gun Pack | https://quaternius.com/packs/scifimodularguns.html |
 
 The files were taken from the mirror at https://github.com/trebeljahr/quaternius-showcase, whose `LICENSES.md`
 records every Quaternius pack there as CC0-1.0. They are unmodified; the game recolours trim, visors and accents into team colours when it
 loads, and gives the four player characters the operative's animations.
 
-The renderer and its look come from [apex-garage](https://github.com/dev-the-dev-while-deving/apex-garage).
+The renderer and its look were copied from [apex-garage](https://github.com/dev-the-dev-while-deving/apex-garage).

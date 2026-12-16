@@ -15,6 +15,15 @@
     <div id="hud" hidden>
       <div id="score"><span class="us">0</span><span class="to">/ 30</span><span class="them">0</span><span class="label"></span></div>
       <div id="feed" aria-live="polite"></div>
+      <div id="round" hidden><span class="phase"></span><span class="time"></span><span class="credits"></span></div>
+      <canvas id="radar" width="150" height="150" aria-label="Radar"></canvas>
+      <div id="streak"><span class="count"></span><span class="ready"></span></div>
+      <div id="notice" role="status"></div>
+      <div id="buy" hidden>
+        <h2>Buy <span class="credits"></span></h2>
+        <ol class="guns"></ol>
+        <p class="hint">Press a number to buy &middot; <b>B</b> closes &middot; the fight starts in <span class="left"></span></p>
+      </div>
       <div id="health"><div class="bar"><div class="fill"></div></div><span class="num">100</span></div>
       <div id="ammo">
         <div class="name"></div>
@@ -28,7 +37,7 @@
     <div id="readout" aria-live="off"></div>
     <div id="menu">
       <h1>AFTERGLOW</h1>
-      <p class="tag">Dawn &middot; free-for-all and team deathmatch</p>
+      <p class="tag">Dawn &middot; free-for-all, team deathmatch and rounds</p>
 
       <section id="home">
         <label class="field">Your name <input id="name" maxlength="16" autocomplete="nickname" spellcheck="false" /></label>
@@ -37,6 +46,7 @@
             <select id="mode">
               <option value="ffa">Free-for-all deathmatch (first to 20)</option>
               <option value="tdm">Team deathmatch (first team to 30)</option>
+              <option value="rounds">Rounds: buy guns, one life a round (first team to 7)</option>
             </select>
           </label>
           <label class="field">Map <select id="map"></select></label>
@@ -76,9 +86,9 @@
 
       <p class="keys">
         <b>Click</b> shoot &middot; <b>Right-click</b> aim &middot; <b>1</b>&ndash;<b>5</b>/<b>wheel</b> guns &middot; <b>R</b> reload &middot;
-        <b>WASD</b> move &middot; <b>Space</b> jump &middot; <b>Shift</b> sprint &middot; <b>C</b> crouch &middot; <b>Tab</b> scores &middot; <b>Esc</b> menu
+        <b>WASD</b> move &middot; <b>Space</b> jump &middot; <b>Shift</b> sprint &middot; <b>C</b> crouch &middot; <b>C</b> at a sprint slide &middot; hold <b>Space</b> at a ledge to climb &middot; <b>B</b> buy (Rounds) &middot; <b>F</b> sun-strike &middot; <b>Tab</b> scores &middot; <b>Esc</b> menu
       </p>
-      <p class="note">Rooms hold up to 8 players; bots fill the empty places. The host's browser runs the match, so the room ends if the host leaves.</p>
+      <p class="note">Rooms hold up to 8 players; bots fill the empty places. Kill streaks: 3 kills in one life put up a recon drone that shows every enemy on your radar; 5 earn a sun-strike. In Rounds you buy guns with credits from kills and rounds, and a team that keeps losing is paid more each round. The host's browser runs the match, so the room ends if the host leaves.</p>
       <p id="error" role="alert"></p>
     </div>
     <script type="module" src="main.js"></script>

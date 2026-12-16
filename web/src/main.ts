@@ -16,6 +16,9 @@ const board = $("#board");
 const banner = $("#banner");
 const scope = $("#scope");
 const crosshair = $("#crosshair");
+const radar = $<HTMLCanvasElement>("#radar");
+const notice = $("#notice");
+const buyMenu = $("#buy");
 const nameInput = $<HTMLInputElement>("#name");
 const modeSelect = $<HTMLSelectElement>("#mode");
 const mapSelect = $<HTMLSelectElement>("#map");
@@ -55,6 +58,16 @@ let started = false;
 let lobbyState = { players: [] as string[], map: "neon", mode: "ffa" };
 let maps: [string, string][] = [];
 let weapons: string[] = [];
+/** Each gun's price and whether it is a pistol (see Game.weapons). */
+let prices: number[] = [];
+/** The buy menu's guns in key order (1, 2, ...): pistol, SMG, shotgun, rifles, DMR, sniper. */
+const BUY_ORDER = [7, 1, 2, 0, 5, 6, 3];
+const KINDS: Record<number, string> = { 0: "rifle", 1: "smg", 2: "shotgun", 3: "sniper", 4: "pistol", 5: "rifle", 6: "dmr", 7: "pistol" };
+let buyOpen = false;
+let phaseWas = -1;
+let pendingBuy = 0;
+let callStrike = false;
+let noticeUntil = 0;
 
 function size(): [number, number] {
   // The look is pixel art: drawing at more than one pixel per CSS pixel only costs time.
@@ -120,7 +133,7 @@ function drawLobby() {
   if (isHost && setup.parentElement !== $("#lobby")) $("#lobby").insertBefore(setup, $("#settings"));
   if (!isHost && setup.parentElement !== $("#home")) $("#home").insertBefore(setup, $("#home .row"));
   const mapName = (id: string) => maps.find(([m]) => m === id)?.[1] ?? id;
-  const mode = (id: string) => (id === "tdm" ? "Team deathmatch" : "Free-for-all deathmatch");
+  const mode = (id: string) => (id === "tdm" ? "Team deathmatch" : id === "rounds" ? "Rounds" : "Free-for-all deathmatch");
   $("#settings").textContent = isHost ? "" : `${mode(lobbyState.mode)} on ${mapName(lobbyState.map)}`;
   $("#lobby-hint").textContent = isHost
     ? "Send your friends the link (or the code). Start when everyone is in; people can also join mid-match."
@@ -255,12 +268,115 @@ async function joinRoom(game: Game, code: string) {
   showMenu("lobby");
 }
 
+function say(text: string, ms = 2500) {
+  notice.textContent = text;
+  notice.style.opacity = "1";
+  noticeUntil = performance.now() + ms;
+}
+
+function clock(s: number): string {
+  const t = Math.ceil(s);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}
+
+/** The radar: us in the middle facing up, our side in cyan, theirs in magenta while a drone is up or they fire. */
+function drawRadar(game: Game) {
+  const c = radar.getContext("2d");
+  if (!c) return;
+  const r = radar.width / 2;
+  const range = 45;
+  c.clearRect(0, 0, radar.width, radar.height);
+  c.fillStyle = "#0d0f1aaa";
+  c.strokeStyle = "#ffffff33";
+  c.beginPath();
+  c.arc(r, r, r - 1, 0, Math.PI * 2);
+  c.fill();
+  c.stroke();
+  c.beginPath();
+  c.arc(r, r, (r - 1) / 2, 0, Math.PI * 2);
+  c.stroke();
+  const dots = game.radar();
+  for (let i = 0; i + 2 < dots.length; i += 3) {
+    const [ahead, right, kind] = [dots[i], dots[i + 1], dots[i + 2]];
+    let x = right / range;
+    let y = -ahead / range;
+    const d = Math.hypot(x, y);
+    if (d > 0.95) {
+      x *= 0.95 / d;
+      y *= 0.95 / d;
+    }
+    c.fillStyle = kind === 0 ? "#2ad8ff" : kind === 1 ? "#ff3fa6" : "#ffb070";
+    c.beginPath();
+    c.arc(r + x * r, r + y * r, kind === 2 ? 6 : 3.5, 0, Math.PI * 2);
+    if (kind === 2) {
+      c.strokeStyle = "#ffb070";
+      c.stroke();
+    } else c.fill();
+  }
+  c.fillStyle = "#fff";
+  c.beginPath();
+  c.moveTo(r, r - 6);
+  c.lineTo(r - 4, r + 4);
+  c.lineTo(r + 4, r + 4);
+  c.fill();
+}
+
+function drawBuy(game: Game, credits: number, slots: number[], left: number) {
+  buyMenu.querySelector(".credits")!.textContent = `¤ ${credits}`;
+  buyMenu.querySelector(".left")!.textContent = `${Math.ceil(left)}s`;
+  buyMenu.querySelector(".guns")!.innerHTML = BUY_ORDER.map((w, k) => {
+    const owned = slots.includes(w);
+    const dear = !owned && prices[w] > credits;
+    return `<li class="${owned ? "owned" : ""}${dear ? " dear" : ""}"><span class="key">${k + 1}</span><span>${esc(weapons[w] ?? "")}</span><span class="kind">${KINDS[w]}</span><span>${owned ? "owned" : `¤ ${prices[w]}`}</span></li>`;
+  }).join("");
+}
+
+function takeBanners(game: Game) {
+  for (const line of game.take_banners().split("\n").filter(Boolean)) {
+    const [kind, a, b, c, d] = line.split("|");
+    if (kind === "buy") {
+      buyOpen = true;
+      say("BUY PHASE\nPress B to open or close the buy menu", 3000);
+    } else if (kind === "fight") {
+      buyOpen = false;
+      say("FIGHT", 1500);
+    } else if (kind === "round") say(a === "won" ? "ROUND WON" : a === "lost" ? "ROUND LOST" : "ROUND DRAWN", 3000);
+    else if (kind === "streak") {
+      const drone = b === "3";
+      if (d === "1") say(drone ? "RECON DRONE UP\nEvery enemy is on your radar" : "SUN-STRIKE READY\nAim at the ground and press F", 3500);
+      else say(`${a.toUpperCase()} ${drone ? "PUT UP A RECON DRONE" : "EARNED A SUN-STRIKE"}`, 2500);
+      notice.style.color = c === "0" ? "var(--cyan)" : "var(--magenta)";
+      setTimeout(() => (notice.style.color = ""), 3500);
+    } else if (kind === "bought") say(`Bought ${a}`, 1200);
+  }
+}
+
 /** Draw the HUD from the game's numbers (see Game.hud in crates/web). */
 function drawHud(game: Game) {
   const h = game.hud();
   const [health, ammo, mag, reload, us, them, to, , , sinceHit, head, sinceKill, sinceHurt, respawn, result, nextIn] = h;
-  const [weapon, zoom, ffa] = [h[17], h[18], h[19]];
-  slot = weapon;
+  const [weapon, zoom, mode] = [h[17], h[18], h[19]];
+  const [credits, phase, phaseLeft, round, streak, drone, strikes] = [h[21], h[22], h[23], h[24], h[25], h[26], h[27]];
+  const ffa = mode === 1;
+  const rounds = mode === 2;
+  const slots = Array.from(game.slots());
+  slot = Math.max(0, slots.indexOf(weapon));
+  takeBanners(game);
+  if (rounds && phase !== 0) buyOpen = false;
+  if (rounds && phase === 0 && phaseWas !== 0) buyOpen = true;
+  phaseWas = rounds ? phase : -1;
+  buyMenu.hidden = !(rounds && buyOpen && phase === 0 && result < 0);
+  if (!buyMenu.hidden) drawBuy(game, credits, slots, phaseLeft);
+  $("#round").hidden = !rounds;
+  if (rounds) {
+    $("#round .phase").textContent = phase === 0 ? `Round ${round} · buy` : phase === 1 ? `Round ${round}` : "Next round";
+    $("#round .time").textContent = clock(phaseLeft);
+    $("#round .credits").textContent = `¤ ${credits}`;
+  }
+  $("#streak .count").textContent = streak > 0 ? `Streak ${streak}${streak < 3 ? " · drone at 3" : streak < 5 ? " · sun-strike at 5" : ""}` : "";
+  $("#streak .ready").textContent = [drone > 0 ? `Drone up ${Math.ceil(drone)}s` : "", strikes > 0 ? `Sun-strike ready (F)${strikes > 1 ? ` x${strikes}` : ""}` : ""].filter(Boolean).join(" · ");
+  if (performance.now() > noticeUntil) notice.style.opacity = "0";
+  drawRadar(game);
   $("#score .us").textContent = String(us);
   $("#score .them").textContent = String(them);
   $("#score .to").textContent = `/ ${to}`;
@@ -273,7 +389,7 @@ function drawHud(game: Game) {
   $("#ammo .mag").textContent = `/ ${mag}`;
   $("#ammo").classList.toggle("empty", ammo === 0);
   $("#ammo .reload").style.width = reload > 0 ? `${reload * 100}%` : "0";
-  $("#ammo .slots").innerHTML = weapons.map((_, i) => `<span${i === weapon ? ' class="on"' : ""}>${i + 1}</span>`).join("");
+  $("#ammo .slots").innerHTML = slots.map((w, i) => `<span${w === weapon ? ' class="on"' : ""} title="${esc(weapons[w] ?? "")}">${i + 1}</span>`).join("");
   const scoped = zoom > 2;
   scope.hidden = !scoped;
   crosshair.hidden = scoped;
@@ -286,7 +402,7 @@ function drawHud(game: Game) {
     banner.innerHTML = `${esc(title)}<small>Next match in ${Math.ceil(nextIn)}</small>`;
     banner.style.color = result === 1 ? "var(--cyan)" : "var(--magenta)";
   } else if (respawn > 0) {
-    banner.innerHTML = `ELIMINATED<small>Back in ${Math.ceil(respawn)}</small>`;
+    banner.innerHTML = `ELIMINATED<small>${respawn > 900 ? "Back next round" : `Back in ${Math.ceil(respawn)}`}</small>`;
     banner.style.color = "var(--magenta)";
   } else {
     banner.textContent = "";
@@ -323,7 +439,9 @@ async function start() {
   await init();
   const game = await Game.create(canvas);
   maps = Game.maps().split("\n").map((l) => l.split("|") as [string, string]);
-  weapons = Game.weapons().split("\n").map((l) => l.split("|")[0]);
+  const guns = Game.weapons().split("\n").map((l) => l.split("|"));
+  weapons = guns.map((g) => g[0]);
+  prices = guns.map((g) => Number(g[4]));
   mapSelect.innerHTML = maps.map(([id, name]) => `<option value="${id}">${esc(name)}</option>`).join("");
   nameInput.value = localStorage.getItem("afterglow-name") || `Player${Math.floor(10 + Math.random() * 90)}`;
   nameInput.addEventListener("change", () => {
@@ -387,6 +505,12 @@ async function start() {
       slot = n - 1;
       pendingSwitch = n;
     },
+    buy: (w: number) => {
+      pendingBuy = w + 1;
+    },
+    strike: () => {
+      callStrike = true;
+    },
     setup: (mode: string, map: string) => {
       modeSelect.value = mode;
       mapSelect.value = map;
@@ -411,8 +535,13 @@ async function start() {
     if (!playing) return;
     held.add(e.code);
     if (e.code === "KeyR") reloadPressed = true;
-    const digit = /^Digit([1-5])$/.exec(e.code);
-    if (digit) pendingSwitch = Number(digit[1]);
+    if (e.code === "KeyB") buyOpen = !buyOpen;
+    if (e.code === "KeyF") callStrike = true;
+    const digit = /^Digit([1-9])$/.exec(e.code);
+    if (digit && !buyMenu.hidden) {
+      const w = BUY_ORDER[Number(digit[1]) - 1];
+      if (w !== undefined) pendingBuy = w + 1;
+    } else if (digit) pendingSwitch = Number(digit[1]);
     if (e.code.startsWith("Arrow") || e.code === "Space" || e.code === "Tab") e.preventDefault();
   });
   canvas.addEventListener("mousedown", (e) => {
@@ -429,7 +558,7 @@ async function start() {
     "wheel",
     (e) => {
       if (!playing || e.deltaY === 0) return;
-      const n = weapons.length || 5;
+      const n = game.slots().length || 1;
       pendingSwitch = ((((slot + Math.sign(e.deltaY)) % n) + n) % n) + 1;
       slot = pendingSwitch - 1;
     },
@@ -481,9 +610,11 @@ async function start() {
       playing && aiming,
       playing ? pendingSwitch : 0,
     );
+    game.press(playing ? pendingBuy : 0, playing && callStrike);
     turnRight = turnUp = 0;
     reloadPressed = clicked = false;
-    pendingSwitch = 0;
+    pendingSwitch = pendingBuy = 0;
+    callStrike = false;
     const [w, h] = size();
     game.frame(w, h, dt);
     if (guest && started) guest.send({ t: "c", c: game.controls_json() });

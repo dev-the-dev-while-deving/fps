@@ -16,6 +16,9 @@ fn main() {
     let look = Look::new(&mut gpu.renderer, &gpu.device, "neon").unwrap();
     let (style, atmo) = Look::style();
 
+    let sides = std::env::var("SIDES").is_ok();
+    // Only the characters.
+    let chars = std::env::var("CHARS").is_ok();
     let enemies = vec![
         Figure { team: 1, at: Vec3::new(30.0, -2.0, 0.0), yaw: 3.0, body: 1, clip: "Run", time: 0.2, hold: false, weapon: 0 },
         Figure { team: 1, at: Vec3::new(38.0, 4.0, 0.0), yaw: 3.4, body: 2, clip: "Run_Shoot", time: 0.5, hold: false, weapon: 0 },
@@ -34,12 +37,12 @@ fn main() {
         ),
     ];
     // Each gun, held in first person and carried by someone a few metres ahead.
-    for (w, name) in ["gun-rifle", "gun-smg", "gun-scattergun", "gun-sniper", "gun-sidearm"].into_iter().enumerate() {
+    for (w, name) in ["gun-rifle", "gun-smg", "gun-scattergun", "gun-sniper", "gun-sidearm", "gun-breach", "gun-dmr", "gun-cannon"].into_iter().enumerate() {
         let figure = Figure { team: 1, at: Vec3::new(12.0, 1.2, 0.0), yaw: 2.6, body: 2, clip: "Idle_Gun_Pointing", time: 0.3, hold: false, weapon: w };
         shots.push((name, View { eye: Vec3::new(8.0, 0.0, 1.62), yaw: 0.05, time: 1.0, figures: vec![figure], weapon: w, ..Default::default() }));
     }
     // A firefight: our rifle firing down the street, an enemy firing back, another going down.
-    {
+    if !sides && !chars {
         use afterglow_look::Effect;
         let eye = Vec3::new(20.0, -1.0, 1.62);
         let v = View {
@@ -65,6 +68,7 @@ fn main() {
         eprintln!("wrote firefight");
     }
 
+    let shots: Vec<_> = if chars { vec![] } else if sides { shots.into_iter().filter(|(_, v)| v.weapon >= 5).collect() } else { shots };
     // The same shots by day too, where shapes are easier to check.
     let (day_style, day_atmo) = Look::style_at(12.0);
     for (name, v) in &shots {
@@ -77,8 +81,8 @@ fn main() {
         }
     }
 
-    // The held rifle seen from its left side, to check which way it points (barrel should be to the right).
-    for w in 0..5 {
+    // Each held gun seen from its left side, to check which way it points (barrel should be to the right).
+    for w in 0..if chars { 0 } else { afterglow_look::GUNS.len() } {
         let v = View { eye: Vec3::new(10.0, 0.0, 1.62), weapon: w, figures: vec![], ..Default::default() };
         let mut scene = look.scene(&v, day_atmo);
         scene.camera = Camera { eye: Vec3::new(10.4, 1.4, 1.5), target: Vec3::new(10.4, -0.17, 1.42), near: 0.05, far: 700.0, fov_scale: 0.6 };
@@ -87,8 +91,11 @@ fn main() {
         image::save_buffer(out.join(format!("gun-side-{w}.png")), &px, 640, 360, image::ExtendedColorType::Rgba8).unwrap();
     }
 
+    if sides {
+        return;
+    }
     // One operative told to face +x, seen from +x by day: its front should face the camera.
-    {
+    if !chars {
         let v = View { eye: Vec3::ZERO, yaw: 0.0, pitch: 0.0, time: 0.0, stride: 0.0, pace: 0.0,
             figures: vec![Figure { team: 0, at: Vec3::new(20.0, 0.0, 0.0), yaw: 0.0, body: 2, clip: "Idle_Gun_Pointing", time: 0.3, hold: false, weapon: 0 }], ..Default::default() };
         let mut scene = look.scene(&v, day_atmo);
@@ -112,6 +119,20 @@ fn main() {
         scene.camera = Camera { eye: Vec3::new(13.0, 0.0, 1.5), target: Vec3::new(20.0, 0.0, 1.0), near: 0.1, far: 700.0, fov_scale: 0.85 };
         gpu.render(1280, 720, &scene, st);
         let (px, _) = gpu.render(1280, 720, &scene, st);
+        image::save_buffer(out.join(format!("{tag}.png")), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();
+    }
+    // Close up: both hands on the gun, from the front-left and the side, with a rifle, a sniper, an SMG and a pistol.
+    for (tag, cam) in [("hands-front", Vec3::new(23.2, -1.8, 1.6)), ("hands-side", Vec3::new(20.0, -4.2, 1.4))] {
+        let figures = [(0usize, 0usize), (1, 3), (2, 1), (3, 7)]
+            .iter()
+            .enumerate()
+            .map(|(k, &(body, weapon))| Figure { team: k % 2, at: Vec3::new(20.0, k as f32 * 1.3 - 2.0, 0.0), yaw: 0.0, body, clip: "Idle_Gun_Pointing", time: 0.4, hold: false, weapon })
+            .collect();
+        let v = View { eye: Vec3::ZERO, time: 2.0, figures, no_gun: true, ..Default::default() };
+        let mut scene = look.scene(&v, day_atmo);
+        scene.camera = Camera { eye: cam, target: Vec3::new(20.3, 0.0, 1.2), near: 0.1, far: 700.0, fov_scale: 0.75 };
+        gpu.render(1280, 720, &scene, &day_style);
+        let (px, _) = gpu.render(1280, 720, &scene, &day_style);
         image::save_buffer(out.join(format!("{tag}.png")), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();
     }
     // Running, shooting and falling.

@@ -1,7 +1,7 @@
 //! What the host sends the other players: the whole match, a few times a second, as JSON. The host's browser runs
 //! the match (`combat::Match`); everyone else draws these snapshots and predicts only their own movement.
 
-use crate::combat::{Event, Match, Mode};
+use crate::combat::{Event, Match, Mode, Phase, Strike};
 use crate::Player;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,16 @@ pub struct FighterSnap {
     pub since_shot: f32,
     pub kills: u32,
     pub deaths: u32,
+    #[serde(default)]
+    pub slots: Vec<u8>,
+    #[serde(default)]
+    pub credits: u32,
+    #[serde(default)]
+    pub streak: u32,
+    #[serde(default)]
+    pub drone: f32,
+    #[serde(default)]
+    pub strikes: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -36,6 +46,11 @@ pub enum EventSnap {
     Shot { by: u16, from: [f32; 3], to: [f32; 3], hit: bool },
     Hit { by: u16, victim: u16, head: bool },
     Kill { by: u16, victim: u16, head: bool },
+    RoundOver { winner: i32 },
+    Streak { by: u16, kills: u32 },
+    StrikeCalled { by: u16, at: [f32; 3] },
+    StrikeHit { by: u16, at: [f32; 3] },
+    Bought { by: u16, weapon: u8 },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -47,6 +62,16 @@ pub struct Snapshot {
     pub over_in: f32,
     pub fighters: Vec<FighterSnap>,
     pub events: Vec<EventSnap>,
+    /// Rounds: 0 buying, 1 fighting, 2 between rounds; seconds left of it; which round.
+    #[serde(default)]
+    pub phase: u8,
+    #[serde(default)]
+    pub phase_left: f32,
+    #[serde(default)]
+    pub round: u32,
+    /// Sun-strikes on their way down: who called each, where, and how long until it lands.
+    #[serde(default)]
+    pub strikes: Vec<(u16, [f32; 3], f32)>,
 }
 
 fn v(a: Vec3) -> [f32; 3] {
@@ -89,6 +114,11 @@ impl Match {
                         since_shot: f.since_shot,
                         kills: f.kills,
                         deaths: f.deaths,
+                        slots: f.slots.iter().map(|&k| k as u8).collect(),
+                        credits: f.credits,
+                        streak: f.streak,
+                        drone: f.drone,
+                        strikes: f.strikes,
                     }
                 })
                 .collect(),
@@ -98,9 +128,22 @@ impl Match {
                     Event::Shot { by, from, to, hit } => Some(EventSnap::Shot { by: by as u16, from: v(from), to: v(to), hit: hit.is_some() }),
                     Event::Hit { by, victim, head, .. } => Some(EventSnap::Hit { by: by as u16, victim: victim as u16, head }),
                     Event::Kill { by, victim, head } => Some(EventSnap::Kill { by: by as u16, victim: victim as u16, head }),
+                    Event::RoundOver { winner } => Some(EventSnap::RoundOver { winner: winner.map_or(-1, |w| w as i32) }),
+                    Event::Streak { by, kills } => Some(EventSnap::Streak { by: by as u16, kills }),
+                    Event::StrikeCalled { by, at } => Some(EventSnap::StrikeCalled { by: by as u16, at: v(at) }),
+                    Event::StrikeHit { by, at } => Some(EventSnap::StrikeHit { by: by as u16, at: v(at) }),
+                    Event::Bought { by, weapon } => Some(EventSnap::Bought { by: by as u16, weapon: weapon as u8 }),
                     _ => None,
                 })
                 .collect(),
+            phase: match self.round.phase {
+                Phase::Buy => 0,
+                Phase::Fight => 1,
+                Phase::Break => 2,
+            },
+            phase_left: self.round.left,
+            round: self.round.number,
+            strikes: self.strikes.iter().map(|s| (s.by as u16, v(s.at), s.left)).collect(),
         }
     }
 
@@ -113,6 +156,14 @@ impl Match {
         self.score = s.score;
         self.winner = (s.winner >= 0).then_some(s.winner as usize);
         self.over_in = (s.over_in > 0.0).then_some(s.over_in);
+        self.round.phase = match s.phase {
+            0 => Phase::Buy,
+            2 => Phase::Break,
+            _ => Phase::Fight,
+        };
+        self.round.left = s.phase_left;
+        self.round.number = s.round;
+        self.strikes = s.strikes.iter().map(|&(by, at, left)| Strike { by: by as usize, at: Vec3::from(at), left }).collect();
         while self.fighters.len() < s.fighters.len() {
             let n = self.fighters.len();
             self.fighters.push(self.fighters[n - 1].clone());
@@ -127,6 +178,13 @@ impl Match {
             f.dead_for = n.dead_for;
             f.kills = n.kills;
             f.deaths = n.deaths;
+            if !n.slots.is_empty() {
+                f.slots = n.slots.iter().map(|&k| k as usize).collect();
+            }
+            f.credits = n.credits;
+            f.streak = n.streak;
+            f.drone = n.drone;
+            f.strikes = n.strikes;
             f.weapon = n.weapon as usize;
             f.guns[f.weapon].ammo = n.ammo;
             f.guns[f.weapon].reloading = n.reloading;
@@ -162,6 +220,11 @@ impl Match {
                 },
                 EventSnap::Hit { by, victim, head } => Event::Hit { by: by as usize, victim: victim as usize, damage: 0.0, head },
                 EventSnap::Kill { by, victim, head } => Event::Kill { by: by as usize, victim: victim as usize, head },
+                EventSnap::RoundOver { winner } => Event::RoundOver { winner: (winner >= 0).then_some(winner as usize) },
+                EventSnap::Streak { by, kills } => Event::Streak { by: by as usize, kills },
+                EventSnap::StrikeCalled { by, at } => Event::StrikeCalled { by: by as usize, at: Vec3::from(at) },
+                EventSnap::StrikeHit { by, at } => Event::StrikeHit { by: by as usize, at: Vec3::from(at) },
+                EventSnap::Bought { by, weapon } => Event::Bought { by: by as usize, weapon: weapon as usize },
             })
             .collect()
     }
@@ -171,7 +234,12 @@ impl Match {
         let world = &self.world;
         if let Some(f) = self.fighters.get_mut(me) {
             if f.alive {
-                f.body.step(world, &controls.input, dt);
+                let mut input = controls.input;
+                if self.round.phase == Phase::Buy && self.over_in.is_none() {
+                    // Held in spawn while buying, as on the host.
+                    (input.forward, input.right, input.jump, input.sprint) = (0.0, 0.0, false, false);
+                }
+                f.body.step(world, &input, dt);
             }
         }
     }

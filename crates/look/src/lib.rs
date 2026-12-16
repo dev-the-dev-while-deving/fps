@@ -15,12 +15,18 @@ pub use model::Model;
 pub const OPERATIVE_GLB: &[u8] = include_bytes!("../../../assets/models/operative.glb");
 /// The five guns, in the game's weapon order (see `afterglow_game::combat::WEAPONS`), with how long each is
 /// drawn, m, and whether to turn it end for end after [`barrel_forward`]'s guess (checked by eye in the stills).
-pub const GUNS: [(&[u8], f32, bool); 5] = [
+/// The recon drone (the kit's flying enemy).
+pub const DRONE_GLB: &[u8] = include_bytes!("../../../assets/models/Enemy_Flying.glb");
+
+pub const GUNS: [(&[u8], f32, bool); 8] = [
     (include_bytes!("../../../assets/models/AR_1.glb"), 0.75, false),
     (include_bytes!("../../../assets/models/SMG_1.glb"), 0.6, false),
     (include_bytes!("../../../assets/models/Grenade_1.glb"), 0.72, true),
     (include_bytes!("../../../assets/models/Sniper_1.glb"), 1.0, true),
     (include_bytes!("../../../assets/models/Pistol_1.glb"), 0.32, true),
+    (include_bytes!("../../../assets/models/AR_4.glb"), 0.8, false),
+    (include_bytes!("../../../assets/models/Sniper_2.glb"), 0.9, false),
+    (include_bytes!("../../../assets/models/Pistol_3.glb"), 0.36, false),
 ]; 
 /// Cyberpunk Game Kit props by name, for [`map::Prop::kind`].
 pub const PROPS: [(&str, &[u8]); 5] = [
@@ -94,18 +100,31 @@ pub struct Rig {
     pub meshes: Vec<MeshId>,
     /// The bone a held gun hangs on: its x axis runs along the barrel and its y axis is up.
     weapon: Option<usize>,
+    /// The left arm (upper arm, forearm, hand), brought to the gun's front grip, and the right (gun) arm, which
+    /// brings a long gun in to the shoulder.
+    off_arm: Option<[usize; 3]>,
+    gun_arm: Option<[usize; 3]>,
 }
 
 impl Rig {
     pub fn upload(r: &mut Renderer, device: &apex_render::wgpu::Device, model: Model) -> Self {
         let meshes = model.pieces.iter().map(|p| r.add_mesh(device, &p.mesh)).collect();
         let weapon = model.node("Weapon");
-        Self { model, meshes, weapon }
+        let off_arm = match (model.node("UpperArm.L"), model.node("LowerArm.L"), model.node("Hand.L")) {
+            (Some(a), Some(b), Some(c)) => Some([a, b, c]),
+            _ => None,
+        };
+        let gun_arm = match (model.node("UpperArm.R"), model.node("LowerArm.R"), model.node("Hand.R")) {
+            (Some(a), Some(b), Some(c)) => Some([a, b, c]),
+            _ => None,
+        };
+        Self { model, meshes, weapon, off_arm, gun_arm }
     }
 
     /// Draw items for this model placed at `at` facing `yaw`, playing `clip` at `time`. Returns where a held
-    /// gun goes (barrel along +x, up +z), if the model has a hand for one.
-    pub fn items(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool, out: &mut Vec<DrawItem>) -> Option<Mat4> {
+    /// gun goes (barrel along +x, up +z), if the model has a hand for one. With `grip` (a point in that frame, and
+    /// for a long gun how far ahead of the shoulder the gun hand goes) the other hand holds the gun there too.
+    pub fn items(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool, grip: Option<(Vec3, Option<f32>)>, out: &mut Vec<DrawItem>) -> Option<Mat4> {
         // A clip that plays once (dying) stops on its last frame instead of looping.
         let time = match (hold, clip.and_then(|c| self.model.clips.get(c))) {
             (true, Some(c)) => time.min(c.duration - 1e-3),
@@ -113,17 +132,24 @@ impl Rig {
         };
         // The kit's characters face +x once turned into game axes, the same way the game's yaw 0 faces.
         let place = Mat4::from_rotation_translation(Quat::from_rotation_z(yaw), at);
-        let nodes: Vec<usize> = self.weapon.into_iter().collect();
-        let (pieces, held) = self.model.pose_with(clip, time, &nodes);
+        let (pieces, held) = match (self.weapon, self.off_arm, grip) {
+            (Some(w), Some(arm), Some((grip, ahead))) if !hold => {
+                let shoulder = self.gun_arm.zip(ahead);
+                let (pieces, held) = self.model.pose_two_hands(clip, time, w, arm, grip, shoulder);
+                (pieces, Some(held))
+            }
+            _ => {
+                let nodes: Vec<usize> = self.weapon.into_iter().collect();
+                let (pieces, held) = self.model.pose_with(clip, time, &nodes);
+                // The bone carries the armature's scale: keep only where it is and which way it points.
+                (pieces, held.first().map(|&m| model::held_frame(m)))
+            }
+        };
         for ((m, mesh), piece) in pieces.into_iter().zip(&self.meshes).zip(&self.model.pieces) {
             let color = if piece.glow { [1.0, 1.0, 1.0, 0.45] } else { [1.0; 4] };
             out.push(DrawItem { mesh: *mesh, model: place * m, color });
         }
-        held.first().map(|m| {
-            // The bone carries the armature's scale: keep only where it is and which way it points.
-            let (_, r, t) = m.to_scale_rotation_translation();
-            place * Mat4::from_rotation_translation(r, t) * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
-        })
+        held.map(|m| place * m)
     }
 }
 
@@ -154,12 +180,17 @@ pub enum Effect {
     Impact { at: Vec3, blood: bool, age: f32 },
     /// A flash at a third-person gun's muzzle.
     Flash { at: Vec3, age: f32 },
+    /// A sun-strike landing: a burst of light and fire.
+    Blast { at: Vec3, age: f32 },
 }
 
 /// How long effects last, s.
 pub const TRACER_LIFE: f32 = 0.06;
 pub const IMPACT_LIFE: f32 = 0.18;
 pub const FLASH_LIFE: f32 = 0.05;
+pub const BLAST_LIFE: f32 = 0.9;
+/// A sun-strike's reach, m (drawn as a ring where it will land).
+pub const STRIKE_RING: f32 = 8.0;
 
 /// The first-person view this frame.
 #[derive(Clone, Debug, Default)]
@@ -184,6 +215,9 @@ pub struct View {
     /// The held gun (an index into [`GUNS`]), and how far the view is zoomed in (1 = not at all).
     pub weapon: usize,
     pub zoom: f32,
+    /// Recon drones in the sky, and sun-strikes on their way down (where, and seconds until they land).
+    pub drones: Vec<Vec3>,
+    pub strikes: Vec<(Vec3, f32)>,
 }
 
 /// Everything loaded for drawing a match.
@@ -197,6 +231,8 @@ pub struct Look {
     props: Vec<(&'static str, MeshId, Vec3, Vec3)>,
     static_items: Vec<DrawItem>,
     boxes: MeshId,
+    /// The recon drone, and the matrix that sizes and centres it.
+    drone: (MeshId, Mat4),
 }
 
 impl Look {
@@ -222,7 +258,10 @@ impl Look {
             let model = Model::from_glb(bytes)?;
             props.push((name, r.add_mesh(device, &model.merged()), model.min, model.max));
         }
-        let mut look = Look { map: map::build("", boxes), characters, guns, props, static_items: vec![], boxes };
+        let d = Model::from_glb(DRONE_GLB)?;
+        let size = (d.max - d.min).max_element().max(1e-3);
+        let drone = (r.add_mesh(device, &d.merged()), Mat4::from_scale(Vec3::splat(1.6 / size)) * Mat4::from_translation(-(d.min + d.max) * 0.5));
+        let mut look = Look { map: map::build("", boxes), characters, guns, props, static_items: vec![], boxes, drone };
         look.set_map(map);
         Ok(look)
     }
@@ -275,10 +314,10 @@ impl Look {
         let mut items = self.static_items.clone();
         for f in &v.figures {
             let rig = &self.characters[f.body % self.characters.len()][f.team.min(1)];
-            if let Some(hand) = rig.items(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, &mut items) {
-                // Grip in the hand: the gun's middle sits a little ahead of and above the palm.
-                let gun = hand * Mat4::from_translation(Vec3::new(0.1, 0.0, 0.04)) * Mat4::from_scale(Vec3::splat(0.9));
-                let (mesh, fix) = self.guns[f.weapon.min(self.guns.len() - 1)];
+            let w = f.weapon.min(self.guns.len() - 1);
+            if let Some(hand) = rig.items(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, Some(off_hand(w)), &mut items) {
+                let gun = hand * HAND_TO_GUN;
+                let (mesh, fix) = self.guns[w];
                 items.push(DrawItem { mesh, model: gun * fix, color: [1.0; 4] });
             }
         }
@@ -350,7 +389,53 @@ impl Look {
                         flash(self.boxes, at, 0.16, v.time + at.x, &mut items);
                     }
                 }
+                Effect::Blast { at, age } => {
+                    // A white-hot column that fades to embers, and fire bursting outwards along the ground.
+                    let k = (age / BLAST_LIFE).clamp(0.0, 1.0);
+                    let fade = 1.0 - k;
+                    let column = 1.2 * fade + 0.1;
+                    items.push(DrawItem {
+                        mesh: self.boxes,
+                        model: Mat4::from_scale_rotation_translation(Vec3::new(column, column, 40.0), Quat::IDENTITY, at + Vec3::Z * 20.0),
+                        color: [1.0, 0.9 - 0.4 * k, 0.6 - 0.4 * k, 0.0],
+                    });
+                    for n in 0..14 {
+                        let a = n as f32 * 0.449 + at.y;
+                        let r = STRIKE_RING * (0.25 + 0.75 * k.sqrt()) * (0.6 + 0.4 * ((n * 7 % 5) as f32 / 4.0));
+                        let size = 0.9 * fade + 0.15;
+                        items.push(DrawItem {
+                            mesh: self.boxes,
+                            model: Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_z(a * 3.0), at + Vec3::new(a.cos() * r, a.sin() * r, 0.4 + 1.2 * fade)),
+                            color: [1.0, 0.55 + 0.3 * fade, 0.2, 0.0],
+                        });
+                    }
+                }
             }
+        }
+        // Sun-strikes coming down: a beam from the sky that narrows onto a ring on the ground.
+        for &(at, left) in &v.strikes {
+            let pulse = 0.5 + 0.5 * (v.time * 14.0).sin();
+            let width = 0.06 + 0.25 * (left / 2.5).clamp(0.0, 1.0);
+            items.push(DrawItem {
+                mesh: self.boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::new(width, width, 60.0), Quat::IDENTITY, at + Vec3::Z * 30.0),
+                color: [1.0, 0.7, 0.3, 0.0],
+            });
+            for n in 0..24 {
+                let a = n as f32 / 24.0 * std::f32::consts::TAU;
+                let p = at + Vec3::new(a.cos() * STRIKE_RING, a.sin() * STRIKE_RING, 0.08);
+                items.push(DrawItem {
+                    mesh: self.boxes,
+                    model: Mat4::from_scale_rotation_translation(Vec3::new(1.9, 0.12, 0.06), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2), p),
+                    color: [1.0, 0.45 + 0.35 * pulse, 0.2, 0.0],
+                });
+            }
+        }
+        for &at in &v.drones {
+            let (mesh, fix) = self.drone;
+            let m = Mat4::from_rotation_translation(Quat::from_rotation_z(v.time * 0.6), at) * fix;
+            items.push(DrawItem { mesh, model: m, color: [1.0; 4] });
+            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::splat(0.25), Quat::IDENTITY, at - Vec3::Z * 0.5), color: [1.0, 0.3, 0.3, 0.0] });
         }
 
         street::lamp_items(&self.map.lamps, eye, 400.0, atmo.street, self.boxes, &mut items);
@@ -363,6 +448,20 @@ impl Look {
             sky_glow: 0.6,
             ..Default::default()
         }
+    }
+}
+
+/// Grip in the hand: the gun's middle sits a little ahead of and above the palm.
+const HAND_TO_GUN: Mat4 = Mat4::from_cols_array(&[0.9, 0.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.1, 0.0, 0.04, 1.0]);
+
+/// Where the other hand holds gun `w`, in the held gun's frame: on the front grip of a long gun, cupping the
+/// grip hand on a pistol. And for a long gun, how far ahead of the shoulder the gun hand goes, so the stock sits in it.
+fn off_hand(w: usize) -> (Vec3, Option<f32>) {
+    let len = GUNS[w].1;
+    if len < 0.45 {
+        (HAND_TO_GUN.transform_point3(Vec3::new(-0.05, -0.03, -0.06)), None)
+    } else {
+        (HAND_TO_GUN.transform_point3(Vec3::new(len * 0.24, 0.0, -0.03)), Some((len * 0.42 - 0.1).clamp(0.12, 0.32)))
     }
 }
 

@@ -458,6 +458,81 @@ impl Model {
         (pieces, nodes.iter().map(|&n| GLTF_TO_WORLD * g[n]).collect())
     }
 
+    /// [`Model::pose_with`] for a figure holding a gun on node `weapon` in both hands. With `shoulder` (the gun
+    /// arm, and how far ahead of its shoulder the hand goes) a long gun is brought in to the shoulder, keeping the
+    /// way it points. Then the arm `arm` (upper arm, forearm, hand) reaches the hand to `grip`, a point in the held
+    /// gun's frame (see [`held_frame`]). Returns the pieces' matrices and the held gun's frame, in game axes.
+    pub fn pose_two_hands(
+        &self,
+        clip: Option<usize>,
+        time: f32,
+        weapon: usize,
+        arm: [usize; 3],
+        grip: Vec3,
+        shoulder: Option<([usize; 3], f32)>,
+    ) -> (Vec<Mat4>, Mat4) {
+        let mut local = match clip.and_then(|c| self.clips.get(c)) {
+            Some(c) => self.local_at(c, time),
+            None => self.rest.clone(),
+        };
+        let to_gltf = GLTF_TO_WORLD.inverse();
+        let mut g = globals(&local, &self.parents);
+        let mut held = held_frame(GLTF_TO_WORLD * g[weapon]);
+        if let Some((gun_arm, ahead)) = shoulder {
+            // The figure faces +x: the hand goes that far ahead of the shoulder, a little in and down.
+            let at = (GLTF_TO_WORLD * g[gun_arm[0]]).w_axis.truncate();
+            let target = at + Vec3::new(ahead, 0.07, -0.02);
+            self.reach(&mut local, &g, gun_arm, to_gltf.transform_point3(target));
+            g = globals(&local, &self.parents);
+            let moved = held_frame(GLTF_TO_WORLD * g[weapon]);
+            held.w_axis = moved.w_axis;
+        }
+        let target = to_gltf.transform_point3(held.transform_point3(grip));
+        self.reach(&mut local, &g, arm, target);
+        let g = globals(&local, &self.parents);
+        (self.pieces_at(&g), held)
+    }
+
+    /// Two-bone reach: bend `arm` (upper arm, forearm, hand) so the hand gets to `target` (in the model's frame), the
+    /// elbow staying in the arm's current bending plane.
+    fn reach(&self, local: &mut [Trs], g: &[Mat4], arm: [usize; 3], target: Vec3) {
+        let at = |g: &[Mat4], i: usize| g[i].w_axis.truncate();
+        let (a, b, c) = (at(g, arm[0]), at(g, arm[1]), at(g, arm[2]));
+        let (l1, l2) = ((b - a).length(), (c - b).length());
+        let to = target - a;
+        if l1 < 1e-6 || l2 < 1e-6 || to.length() < 1e-6 {
+            return;
+        }
+        let d = to.length().clamp((l1 - l2).abs() + 1e-4, l1 + l2 - 1e-4);
+        let u = to / to.length();
+        let bend = (b - a) - u * (b - a).dot(u);
+        let v = if bend.length_squared() > 1e-12 { bend.normalize() } else { u.any_orthonormal_vector() };
+        let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+        let elbow = a + u * (l1 * cos_a) + v * (l1 * (1.0 - cos_a * cos_a).sqrt());
+        self.turn(local, g, arm[0], Quat::from_rotation_arc((b - a).normalize(), (elbow - a).normalize()));
+        let g = globals(local, &self.parents);
+        let (b, c) = (at(&g, arm[1]), at(&g, arm[2]));
+        if let (Some(from), Some(to)) = ((c - b).try_normalize(), (target - b).try_normalize()) {
+            self.turn(local, &g, arm[1], Quat::from_rotation_arc(from, to));
+        }
+    }
+
+    /// Turn node `i` by `delta` (in the model's frame), keeping its children attached.
+    fn turn(&self, local: &mut [Trs], g: &[Mat4], i: usize, delta: Quat) {
+        let parent = self.parents[i].map_or(Quat::IDENTITY, |p| g[p].to_scale_rotation_translation().1);
+        local[i].r = (parent.inverse() * delta * parent * local[i].r).normalize();
+    }
+
+    fn pieces_at(&self, g: &[Mat4]) -> Vec<Mat4> {
+        self.pieces
+            .iter()
+            .map(|p| match p.bone {
+                Some((bone, inv)) => GLTF_TO_WORLD * g[bone] * inv,
+                None => Mat4::IDENTITY,
+            })
+            .collect()
+    }
+
     fn bounds_at_rest(&self) -> (Vec3, Vec3) {
         let mats = self.pose(None, 0.0);
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -518,6 +593,12 @@ fn lerp_at<T: Copy>(v: &[T], i: usize, f: f32, mix: impl Fn(T, T, f32) -> T) -> 
         (Some(&a), None) => a,
         _ => v[0],
     }
+}
+
+/// A hand bone's frame (in game axes) turned into a held gun's: barrel along +x, up +z, without the armature's scale.
+pub fn held_frame(m: Mat4) -> Mat4 {
+    let (_, r, t) = m.to_scale_rotation_translation();
+    Mat4::from_rotation_translation(r, t) * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
 }
 
 /// Each node's transform in the model's frame.

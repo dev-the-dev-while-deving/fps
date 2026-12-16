@@ -89,6 +89,21 @@ try {
   // The frame is not blank: plenty of distinct colours.
   const shot = await page.screenshot();
   check(shot.length > 60000, `frame has detail (${shot.length} byte PNG)`);
+  // Rounds: buying first (held in spawn, the buy menu open), then the fight.
+  await page.evaluate(() => { window.afterglow.setup("rounds", "plaza"); window.afterglow.play(); });
+  await page.waitForTimeout(800);
+  const r0 = await page.evaluate(() => Array.from(window.afterglow.game.hud()));
+  check(r0[19] === 2 && r0[22] === 0 && r0[21] === 800, `Rounds starts with buying and 800 credits (mode ${r0[19]}, phase ${r0[22]}, credits ${r0[21]})`);
+  check(await page.evaluate(() => !document.getElementById("buy").hidden), "the buy menu opens");
+  await page.screenshot({ path: path.join(out, "buy-menu.png") });
+  await page.evaluate(() => window.afterglow.buy(7));
+  await page.waitForTimeout(300);
+  const r1 = await page.evaluate(() => [Array.from(window.afterglow.game.slots()), window.afterglow.game.hud()[21]]);
+  check(r1[0].includes(7) && r1[1] === 100, `buying the Hand Cannon (slots ${r1[0]}, credits ${r1[1]})`);
+  await page.waitForFunction(() => window.afterglow.game.hud()[22] === 1, null, { timeout: 40000 }).catch(() => {});
+  check(await page.evaluate(() => window.afterglow.game.hud()[22] === 1 && document.getElementById("buy").hidden), "the fight starts and the buy menu closes");
+  await page.waitForTimeout(4000);
+  await page.screenshot({ path: path.join(out, "rounds-fight.png") });
   // Every map loads and the player stands on it.
   for (const id of ["freight", "plaza", "underpass", "rooftops", "neon"]) {
     await page.evaluate((id) => { window.afterglow.setup("ffa", id); window.afterglow.play(); }, id);

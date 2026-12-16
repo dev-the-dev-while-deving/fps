@@ -8,10 +8,10 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(unused))]
 
-use afterglow_game::combat::{recoil, Controls, Event, Match, Mode, WEAPONS};
+use afterglow_game::combat::{is_pistol, recoil, Controls, Event, Match, Mode, Phase, PRICES, WEAPONS};
 use afterglow_game::net::Snapshot;
 use afterglow_game::Input;
-use afterglow_look::{map, Effect, Figure, Look, View, FLASH_LIFE, IMPACT_LIFE, TRACER_LIFE};
+use afterglow_look::{map, Effect, Figure, Look, View, BLAST_LIFE, FLASH_LIFE, IMPACT_LIFE, TRACER_LIFE};
 use apex_render::StyleDials;
 #[cfg(target_arch = "wasm32")]
 use apex_render::Renderer;
@@ -32,6 +32,8 @@ struct Remote {
     fired: bool,
     reload: bool,
     switch: u8,
+    buy: u8,
+    call: bool,
 }
 
 /// The game, bound to a canvas.
@@ -55,6 +57,10 @@ pub struct Game {
     reload: bool,
     aim: bool,
     switch: u8,
+    buy: u8,
+    call: bool,
+    /// Announcements since the page last read them (see [`Game::take_banners`]).
+    banners: Vec<String>,
     effects: Vec<Effect>,
     /// Seconds since our last shot landed, since we last killed, and since we were hurt.
     since_hit: f32,
@@ -166,9 +172,56 @@ impl Game {
         map::MAPS.iter().map(|(id, name)| format!("{id}|{name}")).collect::<Vec<_>>().join("\n")
     }
 
-    /// The guns, one "name|magazine|auto (0/1)|zoom" line each, in slot order.
+    /// The guns, one "name|magazine|auto (0/1)|zoom|price|pistol (0/1)" line each, by index.
     pub fn weapons() -> String {
-        WEAPONS.iter().map(|w| format!("{}|{}|{}|{}", w.name, w.mag, w.auto as u8, w.zoom)).collect::<Vec<_>>().join("\n")
+        WEAPONS
+            .iter()
+            .enumerate()
+            .map(|(i, w)| format!("{}|{}|{}|{}|{}|{}", w.name, w.mag, w.auto as u8, w.zoom, PRICES[i], is_pistol(i) as u8))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Presses this frame: buy gun `buy` (its index + 1, Rounds while buying; 0 for none), and call in a sun-strike.
+    pub fn press(&mut self, buy: u8, call: bool) {
+        if buy != 0 {
+            self.buy = buy;
+        }
+        self.call |= call;
+    }
+
+    /// The guns we carry, by slot: their indices (see [`Game::weapons`]).
+    pub fn slots(&self) -> Vec<u8> {
+        self.game.fighters[self.me].slots.iter().map(|&k| k as u8).collect()
+    }
+
+    /// Who is on our radar, three numbers each: metres ahead, metres to the right, and 0 (our side), 1 (theirs)
+    /// or 2 (a sun-strike coming down).
+    pub fn radar(&self) -> Vec<f32> {
+        let me = &self.game.fighters[self.me];
+        let (c, s) = (me.body.yaw.cos(), me.body.yaw.sin());
+        let rel = |p: Vec3| {
+            let d = p - me.body.pos;
+            (d.x * c + d.y * s, d.x * s - d.y * c)
+        };
+        let mut out = vec![];
+        for j in self.game.on_radar(self.me) {
+            let (a, r) = rel(self.game.fighters[j].body.pos);
+            out.extend([a, r, self.side(j) as f32]);
+        }
+        for st in &self.game.strikes {
+            let (a, r) = rel(st.at);
+            out.extend([a, r, 2.0]);
+        }
+        out
+    }
+
+    /// Announcements since the last call, one a line: "buy" (a round's buying began), "fight", "round|won" (or
+    /// lost, draw), "streak|name|kills|side|me (0/1)", "strike|side" (one landed), "bought|gun name".
+    pub fn take_banners(&mut self) -> String {
+        let s = self.banners.join("\n");
+        self.banners.clear();
+        s
     }
 
     /// Start a match on `map` ("neon", ...) in `mode` ("tdm" or "ffa") for `people` (names, one a line, in
@@ -231,6 +284,8 @@ impl Game {
         // Presses go out once.
         self.reload = false;
         self.switch = 0;
+        self.buy = 0;
+        self.call = false;
         serde_json::to_string(&c).unwrap_or_default()
     }
 
@@ -244,6 +299,10 @@ impl Game {
             if c.switch != 0 {
                 r.switch = c.switch;
             }
+            if c.buy != 0 {
+                r.buy = c.buy;
+            }
+            r.call |= c.call;
         }
     }
 
@@ -289,8 +348,10 @@ impl Game {
     /// The numbers for the page's HUD: [health, ammo, magazine, reload progress 0..1 (0 = not reloading),
     /// our score, the best other score, score to win, kills, deaths, s since our shot last hit, 1 if it was a
     /// head, s since we last killed, s since we were hurt, s until we respawn (0 when alive), result (-1 playing,
-    /// 1 we won, 0 we lost), s until the next match, speed, gun slot (0..4), zoom (1 = none), mode (0 team, 1
-    /// free-for-all), switching (0..1)].
+    /// 1 we won, 0 we lost), s until the next match, speed, gun in hand (an index into [`Game::weapons`]), zoom
+    /// (1 = none), mode (0 team, 1 free-for-all, 2 rounds), switching (0..1), credits, round phase (0 buying, 1
+    /// fighting, 2 between rounds), s left of it, round number, kills this life, s of recon drone left on our side,
+    /// sun-strikes ready, our side alive, the other side alive].
     pub fn hud(&self) -> Vec<f32> {
         let me = &self.game.fighters[self.me];
         let w = &WEAPONS[me.weapon];
@@ -328,8 +389,25 @@ impl Game {
             me.body.speed(),
             me.weapon as f32,
             if self.aiming() { w.zoom } else { 1.0 },
-            if ffa { 1.0 } else { 0.0 },
+            match self.game.mode {
+                Mode::Team => 0.0,
+                Mode::FreeForAll => 1.0,
+                Mode::Rounds => 2.0,
+            },
             (me.switching / afterglow_game::combat::SWITCH_TIME).clamp(0.0, 1.0),
+            me.credits as f32,
+            match self.game.round.phase {
+                Phase::Buy => 0.0,
+                Phase::Fight => 1.0,
+                Phase::Break => 2.0,
+            },
+            self.game.round.left.max(0.0),
+            self.game.round.number as f32,
+            me.streak as f32,
+            self.game.fighters.iter().enumerate().filter(|(i, _)| self.side(*i) == 0).map(|(_, f)| f.drone).fold(0.0, f32::max),
+            me.strikes as f32,
+            self.game.fighters.iter().enumerate().filter(|(i, f)| f.alive && self.side(*i) == 0).count() as f32,
+            self.game.fighters.iter().enumerate().filter(|(i, f)| f.alive && self.side(*i) == 1).count() as f32,
         ]
     }
 
@@ -337,7 +415,7 @@ impl Game {
     pub fn winner_name(&self) -> String {
         match (self.game.winner, self.game.mode) {
             (None, _) => String::new(),
-            (Some(t), Mode::Team) => if t == self.game.fighters[self.me].team { "Your team".into() } else { "The other team".into() },
+            (Some(t), Mode::Team | Mode::Rounds) => if t == self.game.fighters[self.me].team { "Your team".into() } else { "The other team".into() },
             (Some(i), Mode::FreeForAll) => self.game.fighters.get(i).map(|f| f.name.clone()).unwrap_or_default(),
         }
     }
@@ -356,14 +434,14 @@ impl Game {
         vec![b.pos.x, b.pos.y, b.pos.z, b.speed()]
     }
 
-    /// The scoreboard: one "name|side|kills|deaths|alive|me|bot" line per fighter.
+    /// The scoreboard: one "name|side|kills|deaths|alive|me|bot|credits" line per fighter.
     pub fn scoreboard(&self) -> String {
         self.game
             .fighters
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                format!("{}|{}|{}|{}|{}|{}|{}", f.name, self.side(i), f.kills, f.deaths, f.alive as u8, (i == self.me) as u8, f.is_bot() as u8)
+                format!("{}|{}|{}|{}|{}|{}|{}|{}", f.name, self.side(i), f.kills, f.deaths, f.alive as u8, (i == self.me) as u8, f.is_bot() as u8, f.credits)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -418,6 +496,9 @@ impl Game {
             reload: false,
             aim: false,
             switch: 0,
+            buy: 0,
+            call: false,
+            banners: vec![],
             effects: vec![],
             since_hit: 10.0,
             since_kill: 10.0,
@@ -437,7 +518,7 @@ impl Game {
     }
 
     fn controls(&self) -> Controls {
-        Controls { input: self.input, fire: self.fire, reload: self.reload, aim: self.aim, switch: self.switch }
+        Controls { input: self.input, fire: self.fire, reload: self.reload, aim: self.aim, switch: self.switch, buy: self.buy, call: self.call }
     }
 
     /// Whether we are aiming down the sights: as the match has it on a host, at once on a guest (rather than
@@ -450,7 +531,7 @@ impl Game {
     /// Which side fighter `i` is on as we see it: 0 us (or our team), 1 the others.
     fn side(&self, i: usize) -> usize {
         match self.game.mode {
-            Mode::Team => (self.game.fighters[i].team != self.game.fighters[self.me].team) as usize,
+            Mode::Team | Mode::Rounds => (self.game.fighters[i].team != self.game.fighters[self.me].team) as usize,
             Mode::FreeForAll => (i != self.me) as usize,
         }
     }
@@ -462,13 +543,14 @@ impl Game {
         self.carry += dt;
         for e in &mut self.effects {
             match e {
-                Effect::Tracer { age, .. } | Effect::Impact { age, .. } | Effect::Flash { age, .. } => *age += dt,
+                Effect::Tracer { age, .. } | Effect::Impact { age, .. } | Effect::Flash { age, .. } | Effect::Blast { age, .. } => *age += dt,
             }
         }
         self.effects.retain(|e| match *e {
             Effect::Tracer { age, .. } => age < TRACER_LIFE,
             Effect::Impact { age, .. } => age < IMPACT_LIFE,
             Effect::Flash { age, .. } => age < FLASH_LIFE,
+            Effect::Blast { age, .. } => age < BLAST_LIFE,
         });
         self.since_hit += dt;
         self.since_kill += dt;
@@ -480,14 +562,18 @@ impl Game {
                 // A press counts once.
                 self.reload = false;
                 self.switch = 0;
+                self.buy = 0;
+                self.call = false;
                 for (i, r) in self.remote.iter_mut().enumerate() {
                     if i == self.me || self.game.fighters.get(i).is_none_or(|f| f.is_bot()) {
                         continue;
                     }
-                    self.game.controls[i] = Controls { fire: r.latest.fire || r.fired, reload: r.reload, switch: r.switch, ..r.latest };
+                    self.game.controls[i] = Controls { fire: r.latest.fire || r.fired, reload: r.reload, switch: r.switch, buy: r.buy, call: r.call, ..r.latest };
                     r.fired = false;
                     r.reload = false;
                     r.switch = 0;
+                    r.buy = 0;
+                    r.call = false;
                 }
                 self.game.controls[self.me] = mine;
                 self.game.step(TICK);
@@ -508,6 +594,13 @@ impl Game {
                 }
                 if let Some(t) = &mut self.game.over_in {
                     *t -= TICK;
+                }
+                self.game.round.left -= TICK;
+                for st in &mut self.game.strikes {
+                    st.left -= TICK;
+                }
+                for f in &mut self.game.fighters {
+                    f.drone = (f.drone - TICK).max(0.0);
                 }
                 // Between snapshots, others carry on the way they were going.
                 for (i, f) in self.game.fighters.iter_mut().enumerate() {
@@ -590,6 +683,28 @@ impl Game {
                         self.feed.push(format!("{}|{}|{}|{}|{}", k.name, v.name, self.side(by), self.side(victim), head as u8));
                     }
                 }
+                Event::RoundStart => self.banners.push("buy".into()),
+                Event::Fight => self.banners.push("fight".into()),
+                Event::RoundOver { winner } => {
+                    let us = self.game.fighters[me].team;
+                    self.banners.push(format!("round|{}", match winner {
+                        None => "draw",
+                        Some(t) if t == us => "won",
+                        Some(_) => "lost",
+                    }));
+                }
+                Event::Streak { by, kills } => {
+                    if let Some(f) = self.game.fighters.get(by) {
+                        self.banners.push(format!("streak|{}|{}|{}|{}", f.name, kills, self.side(by), (by == me) as u8));
+                    }
+                }
+                Event::StrikeHit { by, at } => {
+                    self.effects.push(Effect::Blast { at, age: 0.0 });
+                    if by < self.game.fighters.len() {
+                        self.banners.push(format!("strike|{}", self.side(by)));
+                    }
+                }
+                Event::Bought { by, weapon } if by == me => self.banners.push(format!("bought|{}", WEAPONS[weapon].name)),
                 _ => {}
             }
         }
@@ -669,6 +784,22 @@ impl Game {
             no_gun: !me.alive || zoom > 2.0,
             weapon: me.weapon,
             zoom,
+            // Each recon drone circles high over the middle of the map.
+            drones: self
+                .game
+                .fighters
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.drone > 0.0)
+                .map(|(i, _)| {
+                    let a = &self.game.arena;
+                    let mid = (a.min + a.max) * 0.5;
+                    let t = self.time * 0.35 + i as f32 * 1.7;
+                    let r = ((a.max - a.min).truncate().min_element() * 0.35).max(8.0);
+                    Vec3::new(mid.x + t.cos() * r, mid.y + t.sin() * r, a.min.z.max(0.0) + 24.0)
+                })
+                .collect(),
+            strikes: self.game.strikes.iter().map(|s| (s.at, s.left)).collect(),
         }
     }
 }
