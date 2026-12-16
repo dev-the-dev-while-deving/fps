@@ -14,17 +14,18 @@ pub use model::Model;
 
 pub const OPERATIVE_GLB: &[u8] = include_bytes!("../../../assets/models/operative.glb");
 /// The five guns, in the game's weapon order (see `afterglow_game::combat::WEAPONS`), with how long each is
-/// drawn, m, and whether to turn it end for end after [`barrel_forward`]'s guess (checked by eye in the stills).
+/// drawn, m, and whether to turn it end for end after [`barrel_forward`]'s guess (checked in the side views that
+/// `cargo run -p afterglow-look --example gunprofile` draws).
 /// The recon drone (the kit's flying enemy).
 pub const DRONE_GLB: &[u8] = include_bytes!("../../../assets/models/Enemy_Flying.glb");
 
 pub const GUNS: [(&[u8], f32, bool); 8] = [
-    (include_bytes!("../../../assets/models/AR_1.glb"), 0.75, false),
-    (include_bytes!("../../../assets/models/SMG_1.glb"), 0.6, false),
-    (include_bytes!("../../../assets/models/Grenade_1.glb"), 0.72, true),
-    (include_bytes!("../../../assets/models/Sniper_1.glb"), 1.0, true),
-    (include_bytes!("../../../assets/models/Pistol_1.glb"), 0.32, true),
-    (include_bytes!("../../../assets/models/AR_4.glb"), 0.8, false),
+    (include_bytes!("../../../assets/models/AR_1.glb"), 0.75, true),
+    (include_bytes!("../../../assets/models/SMG_1.glb"), 0.6, true),
+    (include_bytes!("../../../assets/models/Grenade_1.glb"), 0.72, false),
+    (include_bytes!("../../../assets/models/Sniper_1.glb"), 1.0, false),
+    (include_bytes!("../../../assets/models/Pistol_1.glb"), 0.32, false),
+    (include_bytes!("../../../assets/models/AR_4.glb"), 0.8, true),
     (include_bytes!("../../../assets/models/Sniper_2.glb"), 0.9, false),
     (include_bytes!("../../../assets/models/Pistol_3.glb"), 0.36, false),
 ]; 
@@ -250,8 +251,7 @@ impl Look {
         let mut guns = Vec::new();
         for (bytes, len, turn) in GUNS {
             let m = Model::from_glb(bytes)?;
-            let turn = Mat4::from_rotation_z(if turn { std::f32::consts::PI } else { 0.0 });
-            guns.push((r.add_mesh(device, &m.merged()), turn * barrel_forward(&m, len)));
+            guns.push((r.add_mesh(device, &m.merged()), gun_frame(&m, len, turn)));
         }
         let mut props = Vec::new();
         for (name, bytes) in PROPS {
@@ -476,6 +476,11 @@ fn flash(mesh: MeshId, at: Vec3, size: f32, spin: f32, out: &mut Vec<DrawItem>) 
             color,
         });
     }
+}
+
+/// Where a gun model goes in its holder's frame: barrel along +x, `length` m long, centred on the origin.
+pub fn gun_frame(m: &Model, length: f32, turn: bool) -> Mat4 {
+    Mat4::from_rotation_z(if turn { std::f32::consts::PI } else { 0.0 }) * barrel_forward(m, length)
 }
 
 /// A matrix that turns a gun model so its barrel points along +x, scaled to `length` m long, with its middle at
