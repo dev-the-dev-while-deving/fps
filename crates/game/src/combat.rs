@@ -58,6 +58,13 @@ pub struct Weapon {
     pub auto: bool,
     /// How far the view zooms while aiming.
     pub zoom: f32,
+    /// How much moving opens the spread (1 for a rifle; run-and-gun guns less, the sniper more).
+    pub run: f32,
+    /// Recoil pattern: how far each shot of a spray climbs, and how wide the sway gets once it tops out, radians.
+    /// The same every spray, so it can be learned and pulled against.
+    pub kick: (f32, f32),
+    /// The thickest cover a shot goes through, m (it loses half its damage doing so).
+    pub pierce: f32,
 }
 
 pub const RIFLE: usize = 0;
@@ -68,16 +75,27 @@ pub const SIDEARM: usize = 4;
 
 /// The five guns everyone carries, in slot order (keys 1 to 5).
 pub const WEAPONS: [Weapon; 5] = [
-    Weapon { name: "Pulse Rifle", mag: 30, interval: 0.1, reload: 1.8, damage: 24.0, pellets: 1, headshot: 2.0, spread: 0.004, bloom: 0.009, bloom_max: 0.05, aimed: 0.4, range: 150.0, falloff: (40.0, 90.0, 0.7), auto: true, zoom: 1.35 },
-    Weapon { name: "Vector SMG", mag: 40, interval: 0.065, reload: 1.6, damage: 16.0, pellets: 1, headshot: 1.5, spread: 0.012, bloom: 0.006, bloom_max: 0.06, aimed: 0.6, range: 100.0, falloff: (12.0, 35.0, 0.5), auto: true, zoom: 1.15 },
-    Weapon { name: "Scattergun", mag: 6, interval: 0.8, reload: 2.4, damage: 14.0, pellets: 8, headshot: 1.5, spread: 0.07, bloom: 0.0, bloom_max: 0.0, aimed: 0.8, range: 45.0, falloff: (7.0, 20.0, 0.25), auto: false, zoom: 1.1 },
-    Weapon { name: "Rail Sniper", mag: 5, interval: 1.2, reload: 2.6, damage: 90.0, pellets: 1, headshot: 2.5, spread: 0.06, bloom: 0.0, bloom_max: 0.0, aimed: 0.015, range: 300.0, falloff: (300.0, 301.0, 1.0), auto: false, zoom: 3.5 },
-    Weapon { name: "Sidearm", mag: 12, interval: 0.2, reload: 1.3, damage: 30.0, pellets: 1, headshot: 2.0, spread: 0.006, bloom: 0.012, bloom_max: 0.04, aimed: 0.5, range: 120.0, falloff: (25.0, 60.0, 0.6), auto: false, zoom: 1.25 },
+    Weapon { name: "Pulse Rifle", mag: 30, interval: 0.1, reload: 1.8, damage: 24.0, pellets: 1, headshot: 2.0, spread: 0.004, bloom: 0.009, bloom_max: 0.05, aimed: 0.4, range: 150.0, falloff: (40.0, 90.0, 0.7), auto: true, zoom: 1.35, run: 1.0, kick: (0.007, 0.022), pierce: 0.35 },
+    Weapon { name: "Vector SMG", mag: 40, interval: 0.065, reload: 1.6, damage: 16.0, pellets: 1, headshot: 1.5, spread: 0.012, bloom: 0.006, bloom_max: 0.06, aimed: 0.6, range: 100.0, falloff: (12.0, 35.0, 0.5), auto: true, zoom: 1.15, run: 0.35, kick: (0.004, 0.016), pierce: 0.2 },
+    Weapon { name: "Scattergun", mag: 6, interval: 0.8, reload: 2.4, damage: 14.0, pellets: 8, headshot: 1.5, spread: 0.07, bloom: 0.0, bloom_max: 0.0, aimed: 0.8, range: 45.0, falloff: (7.0, 20.0, 0.25), auto: false, zoom: 1.1, run: 0.15, kick: (0.03, 0.0), pierce: 0.0 },
+    Weapon { name: "Rail Sniper", mag: 5, interval: 1.2, reload: 2.6, damage: 90.0, pellets: 1, headshot: 2.5, spread: 0.06, bloom: 0.0, bloom_max: 0.0, aimed: 0.015, range: 300.0, falloff: (300.0, 301.0, 1.0), auto: false, zoom: 3.5, run: 2.5, kick: (0.05, 0.0), pierce: 0.8 },
+    Weapon { name: "Sidearm", mag: 12, interval: 0.2, reload: 1.3, damage: 30.0, pellets: 1, headshot: 2.0, spread: 0.006, bloom: 0.012, bloom_max: 0.04, aimed: 0.5, range: 120.0, falloff: (25.0, 60.0, 0.6), auto: false, zoom: 1.25, run: 0.5, kick: (0.012, 0.008), pierce: 0.15 },
 ];
 
 /// Seconds to put one gun away and bring out another.
 pub const SWITCH_TIME: f32 = 0.35;
-const MOVE_SPREAD: f32 = 0.012;
+/// Spread added at a full sprint (times the gun's `run`), and in the air: moving costs accuracy.
+const MOVE_SPREAD: f32 = 0.03;
+/// Shot damage left after going through cover.
+const PIERCED: f32 = 0.5;
+
+/// Where shot `n` of a spray goes, relative to the crosshair: (up, right), radians. It climbs for the first
+/// eight shots, then sways left and right at the top.
+pub fn recoil(w: &Weapon, n: f32) -> (f32, f32) {
+    let up = w.kick.0 * n.min(8.0);
+    let sway = ((n - 8.0).max(0.0) * 0.45).sin() * w.kick.1 * ((n - 6.0) / 4.0).clamp(0.0, 1.0);
+    (up, sway)
+}
 pub const HEALTH: f32 = 100.0;
 pub const RESPAWN: f32 = 3.0;
 /// Spawn protection, s.
@@ -143,11 +161,13 @@ pub struct Gun {
     /// Seconds of reload left (0 when not reloading).
     pub reloading: f32,
     pub bloom: f32,
+    /// Shots into the current spray (eases back to 0 off the trigger).
+    pub spray: f32,
 }
 
 impl Gun {
     fn full(w: &Weapon) -> Self {
-        Self { ammo: w.mag, cooldown: 0.0, reloading: 0.0, bloom: 0.0 }
+        Self { ammo: w.mag, cooldown: 0.0, reloading: 0.0, bloom: 0.0, spray: 0.0 }
     }
 }
 
@@ -473,10 +493,14 @@ impl Match {
             }
             f.switching = (f.switching - dt).max(0.0);
             f.aiming = c.aim && f.switching == 0.0;
+            let idle = f.since_shot;
             for (k, g) in f.guns.iter_mut().enumerate() {
                 let w = &WEAPONS[k];
                 g.cooldown = (g.cooldown - dt).max(0.0);
                 g.bloom = (g.bloom - dt * 0.12).max(0.0);
+                if idle > w.interval * 1.5 {
+                    g.spray = (g.spray - dt * 12.0).max(0.0);
+                }
                 if g.reloading > 0.0 && k == f.weapon {
                     g.reloading -= dt;
                     if g.reloading <= 0.0 {
@@ -524,20 +548,44 @@ impl Match {
             let g = &mut f.guns[f.weapon];
             g.ammo -= 1;
             g.cooldown = w.interval;
-            let mut spread = w.spread + g.bloom + MOVE_SPREAD * moving;
+            let mut spread = w.spread + g.bloom + MOVE_SPREAD * moving * w.run;
             if aiming {
                 spread *= w.aimed;
             }
             spread += shaky;
             g.bloom = (g.bloom + w.bloom).min(w.bloom_max);
+            // The pattern: the view itself climbs part of the way (see the page), the shot goes the rest.
+            let (up, right) = recoil(&w, g.spray);
+            g.spray += 1.0;
             f.since_shot = 0.0;
-            (f.eye(), f.body.look_dir(), spread, w)
+            let look = f.body.look_dir();
+            let side = look.cross(Vec3::Z).normalize_or_zero();
+            let lift = side.cross(look).normalize_or_zero();
+            let dir = (look + lift * (up * 0.6) + side * (right * 0.6)).normalize();
+            (f.eye(), dir, spread, w)
         };
         // Per victim: total damage, and whether any of it was to the head.
         let mut dealt: Vec<(usize, f32, bool)> = vec![];
         for _ in 0..w.pellets {
             let dir = jitter(dir, spread * self.rng.f().sqrt(), self.rng.f() * std::f32::consts::TAU);
-            let wall = self.world.raycast(from, dir, w.range).unwrap_or(w.range);
+            // Thin cover lets the shot through, weakened: find the first wall, how thick it is, and the next.
+            let (wall, through) = match self.world.raycast_box(from, dir, w.range) {
+                Some((t, Some(b))) => {
+                    let exit = self.world.boxes[b].exit(from, dir).unwrap_or(t);
+                    if exit - t <= w.pierce {
+                        let next = self.world.raycast(from + dir * (exit + 0.01), dir, w.range).map_or(w.range, |u| u + exit + 0.01);
+                        (next.min(w.range), Some(t))
+                    } else {
+                        (t, None)
+                    }
+                }
+                Some((t, None)) => (t, None),
+                None => (w.range, None),
+            };
+            if let Some(t) = through {
+                // Sparks where it went in.
+                self.events.push(Event::Shot { by: i, from, to: from + dir * t, hit: None });
+            }
             let mut best = (wall, None);
             for (j, o) in self.fighters.iter().enumerate() {
                 if j == i || !o.alive || o.team == self.fighters[i].team {
@@ -556,7 +604,8 @@ impl Match {
                 let head = to.z > top - HEAD;
                 let (near, far, least) = w.falloff;
                 let k = ((best.0 - near) / (far - near)).clamp(0.0, 1.0);
-                let amount = w.damage * (1.0 - k * (1.0 - least)) * if head { w.headshot } else { 1.0 };
+                let pierced = if through.is_some_and(|t| t < best.0) { PIERCED } else { 1.0 };
+                let amount = w.damage * pierced * (1.0 - k * (1.0 - least)) * if head { w.headshot } else { 1.0 };
                 match dealt.iter_mut().find(|d| d.0 == v) {
                     Some(d) => {
                         d.1 += amount;
@@ -753,9 +802,32 @@ impl Aabb {
         let far = a.max(b).min_element();
         (far >= near.max(0.0)).then_some(near.max(0.0))
     }
+
+    /// Where a ray leaves the box, if it passes through it.
+    pub fn exit(&self, from: Vec3, dir: Vec3) -> Option<f32> {
+        let inv = dir.recip();
+        let a = (self.min - from) * inv;
+        let b = (self.max - from) * inv;
+        let near = a.min(b).max_element();
+        let far = a.max(b).min_element();
+        (far >= near.max(0.0)).then_some(far)
+    }
 }
 
 impl World {
+    /// Like [`World::raycast`], also saying which box was hit (None for the ground).
+    pub fn raycast_box(&self, from: Vec3, dir: Vec3, max: f32) -> Option<(f32, Option<usize>)> {
+        let mut best = if dir.z < -1e-6 && from.z >= 0.0 { Some((-from.z / dir.z, None)) } else { None };
+        for (i, b) in self.boxes.iter().enumerate() {
+            if let Some(t) = b.ray(from, dir) {
+                if best.is_none_or(|(x, _)| t < x) {
+                    best = Some((t, Some(i)));
+                }
+            }
+        }
+        best.filter(|&(t, _)| t <= max)
+    }
+
     /// Distance to the first solid thing (a box or the ground) along a ray, within `max`.
     pub fn raycast(&self, from: Vec3, dir: Vec3, max: f32) -> Option<f32> {
         let mut best = if dir.z < -1e-6 && from.z >= 0.0 { Some(-from.z / dir.z) } else { None };
@@ -932,6 +1004,67 @@ mod tests {
         m.step(1.0 / 60.0);
         assert_eq!(m.events.iter().filter(|e| matches!(e, Event::Shot { .. })).count(), 8);
         assert!(!m.fighters[e].alive, "a point-blank blast kills");
+    }
+
+    /// One enemy 10 m ahead of fighter 0 with a wall `thick` m thick between, fighter 0 with the rifle.
+    fn wall_between(thick: f32) -> Match {
+        let (mut w, s, a) = arena();
+        w.boxes.push(Aabb::new(Vec3::new(8.0, -3.0, 0.0), Vec3::new(8.0 + thick, 3.0, 3.0)));
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 4);
+        for f in m.fighters.iter_mut().skip(1) {
+            f.alive = false;
+            f.respawn_in = 1e9;
+        }
+        m.fighters[1].alive = true;
+        m.fighters[1].brain = None;
+        m.fighters[1].shield = 0.0;
+        m.fighters[1].body = Player::new(Vec3::new(13.0, 0.0, 0.0), 0.0);
+        m.fighters[0].body = Player::new(Vec3::new(3.0, 0.0, 0.0), 0.0);
+        m.fighters[0].weapon = RIFLE;
+        m
+    }
+
+    #[test]
+    fn shots_go_through_thin_cover_weakened_but_not_thick_walls() {
+        for (thick, through) in [(0.2, true), (2.0, false)] {
+            let mut m = wall_between(thick);
+            m.controls[0] = Controls { fire: true, input: Input { pitch: -0.05, ..Default::default() }, ..Default::default() };
+            m.step(1.0 / 60.0);
+            let hit = m.events.iter().find_map(|e| match e { Event::Hit { damage, .. } => Some(*damage), _ => None });
+            if through {
+                let d = hit.expect("a shot through thin cover hits");
+                assert!(d < WEAPONS[RIFLE].damage * 0.6, "and loses damage ({d})");
+            } else {
+                assert!(hit.is_none(), "a thick wall stops the shot");
+            }
+        }
+    }
+
+    #[test]
+    fn the_recoil_pattern_climbs_then_sways_the_same_every_spray() {
+        let w = &WEAPONS[RIFLE];
+        let p: Vec<(f32, f32)> = (0..20).map(|n| recoil(w, n as f32)).collect();
+        assert_eq!(p[0], (0.0, 0.0), "the first shot goes where you aim");
+        assert!(p[1].0 < p[4].0 && p[4].0 < p[8].0, "it climbs");
+        assert_eq!(p[12].0, p[8].0, "then holds height");
+        assert!(p[12].1.abs() > 0.005 && p.iter().any(|q| q.1 < -0.005), "and sways both ways");
+        assert_eq!(p, (0..20).map(|n| recoil(w, n as f32)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn spray_resets_after_letting_go() {
+        let mut m = wall_between(0.0);
+        m.world.boxes.pop();
+        m.controls[0] = Controls { fire: true, ..Default::default() };
+        for _ in 0..40 {
+            m.step(1.0 / 60.0);
+        }
+        assert!(m.fighters[0].gun().spray >= 5.0);
+        m.controls[0] = Controls::default();
+        for _ in 0..60 {
+            m.step(1.0 / 60.0);
+        }
+        assert_eq!(m.fighters[0].gun().spray, 0.0);
     }
 
     #[test]

@@ -201,11 +201,13 @@ mod tests {
         let json = serde_json::to_string(&host.snapshot(&host.events.clone())).unwrap();
         let snap: Snapshot = serde_json::from_str(&json).unwrap();
         guest.apply(&snap, 1);
-        for (a, b) in host.fighters.iter().zip(&guest.fighters) {
+        for (i, (a, b)) in host.fighters.iter().zip(&guest.fighters).enumerate() {
             assert_eq!(a.name, b.name);
             assert_eq!(a.alive, b.alive);
             assert_eq!(a.kills, b.kills);
-            assert!((a.body.pos - b.body.pos).length() < 1e-4);
+            // The guest's own fighter keeps its predicted place unless it is more than a metre out.
+            let tolerance = if i == 1 { 1.0 } else { 1e-4 };
+            assert!((a.body.pos - b.body.pos).length() <= tolerance);
         }
         assert_eq!(guest.score, host.score);
         assert!(json.len() < 6000, "{} bytes", json.len());

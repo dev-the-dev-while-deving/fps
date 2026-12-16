@@ -8,7 +8,7 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(unused))]
 
-use afterglow_game::combat::{Controls, Event, Match, Mode, WEAPONS};
+use afterglow_game::combat::{recoil, Controls, Event, Match, Mode, WEAPONS};
 use afterglow_game::net::Snapshot;
 use afterglow_game::Input;
 use afterglow_look::{map, Effect, Figure, Look, View, FLASH_LIFE, IMPACT_LIFE, TRACER_LIFE};
@@ -20,8 +20,8 @@ use wasm_bindgen::prelude::*;
 
 /// Fixed simulation step, s.
 const TICK: f32 = 1.0 / 60.0;
-/// How far each gun's shot throws the view up, radians.
-const RECOIL: [f32; 5] = [0.012, 0.008, 0.035, 0.05, 0.02];
+/// The share of a gun's recoil pattern that moves the view itself (the shots go the rest of the way).
+const VIEW_KICK: f32 = 0.4;
 /// Most events kept for the next snapshot (a host with nobody to send to still collects them).
 const OUTBOX: usize = 256;
 
@@ -64,6 +64,9 @@ pub struct Game {
     /// The kill feed since the page last read it: "killer|victim|killer side|victim side|head" lines.
     feed: Vec<String>,
     was_alive: bool,
+    /// Our shots into the current spray, and when we last fired (for the view's share of the recoil).
+    my_spray: f32,
+    my_last_shot: f32,
     /// Unspent simulation time, s.
     carry: f32,
     time: f32,
@@ -422,6 +425,8 @@ impl Game {
             since_hurt: 10.0,
             feed: vec![],
             was_alive: true,
+            my_spray: 0.0,
+            my_last_shot: -10.0,
             carry: 0.0,
             time: 0.0,
             stride: 0.0,
@@ -544,9 +549,17 @@ impl Game {
                         // Recoil: the view climbs and wanders a little with each shot.
                         if !kicked {
                             kicked = true;
-                            let r = (self.game.time * 91.7).sin();
-                            self.input.pitch = (self.input.pitch + RECOIL[f.weapon]).min(1.5);
-                            self.input.yaw += RECOIL[f.weapon] * 0.35 * r;
+                            let w = &WEAPONS[f.weapon];
+                            if self.time - self.my_last_shot > w.interval * 1.5 + 0.05 {
+                                self.my_spray = 0.0;
+                            }
+                            let (a, b) = (recoil(w, self.my_spray), recoil(w, self.my_spray + 1.0));
+                            self.my_spray += 1.0;
+                            self.my_last_shot = self.time;
+                            // Single-shot guns kick the view straight up; sprays follow the pattern.
+                            let up = if w.auto { b.0 - a.0 } else { w.kick.0 };
+                            self.input.pitch = (self.input.pitch + up * VIEW_KICK).min(1.5);
+                            self.input.yaw -= (b.1 - a.1) * VIEW_KICK;
                         }
                         // The tracer leaves the held gun, below and right of the eye.
                         let muzzle = from + fwd * 0.7 + right * 0.15 - Vec3::Z * 0.15;
