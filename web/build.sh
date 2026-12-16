@@ -29,7 +29,7 @@ if command -v wasm-opt >/dev/null; then
 fi
 
 npx esbuild src/main.ts --bundle --format=esm --minify --target=es2022 --outfile="$OUT/main.js" --external:./pkg/*
-cp index.html style.css "$OUT/"
+cp index.html style.css hero.jpg "$OUT/"
 
 # Content-hashed names, so a browser that cached an older build never pairs new page code with an old module.
 HASH=$(cat "$OUT"/pkg/* | sha256sum | cut -c1-10)

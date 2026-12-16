@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Afterglow</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
@@ -35,61 +38,100 @@
       <div id="board" hidden></div>
     </div>
     <div id="readout" aria-live="off"></div>
-    <div id="menu">
-      <h1>AFTERGLOW</h1>
-      <p class="tag">Dawn &middot; free-for-all, team deathmatch and rounds</p>
+    <div id="menu" class="hero">
+      <header class="top">
+        <div class="logo">AFTERGLOW</div>
+        <nav class="tabs" role="tablist">
+          <button class="tab on" data-tab="play" role="tab">Play</button>
+          <button class="tab" data-tab="loadout" role="tab">Loadout</button>
+          <button class="tab" data-tab="operatives" role="tab">Operatives</button>
+          <button class="tab" data-tab="career" role="tab">Career</button>
+        </nav>
+        <div class="me">
+          <div class="who">
+            <input id="name" maxlength="16" autocomplete="nickname" spellcheck="false" aria-label="Callsign" />
+            <div class="lvl">LVL <span id="level">1</span> <span class="xp"><span id="xp"></span></span></div>
+          </div>
+          <div class="badge" id="badge" aria-hidden="true">P</div>
+          <button id="settings-open" class="icon" aria-label="Settings">&#9881;</button>
+        </div>
+      </header>
 
-      <section id="home">
-        <label class="field">Your name <input id="name" maxlength="16" autocomplete="nickname" spellcheck="false" /></label>
-        <div class="setup">
-          <label class="field">Mode
-            <select id="mode">
-              <option value="ffa">Free-for-all deathmatch (first to 20)</option>
-              <option value="tdm">Team deathmatch (first team to 30)</option>
-              <option value="rounds">Rounds: buy guns, one life a round (first team to 7)</option>
+      <div class="season"><b>SEASON 0 &middot; FIRST LIGHT</b><span>Rounds is live: buy guns, play for the round.</span></div>
+      <div class="teams"><span class="cyan">CYAN</span><span class="magenta">MAGENTA</span></div>
+
+      <section id="home" class="page">
+        <div class="party">
+          <div class="party-head"><b id="party-count">PARTY 1/8</b><span id="room-line"></span></div>
+          <ul id="players"></ul>
+          <div class="join">
+            <input id="code" maxlength="4" placeholder="CODE" aria-label="Room code" autocomplete="off" spellcheck="false" />
+            <button id="join" class="ghost" disabled>Join</button>
+            <button id="create" class="ghost" disabled>Invite friends</button>
+            <button id="leave" class="ghost" hidden>Leave room</button>
+          </div>
+          <input id="link" readonly aria-label="Invite link" hidden />
+        </div>
+        <div class="launch">
+          <p id="lobby-hint" class="hint"></p>
+          <div class="setup">
+            <button id="mode-pick" class="pick"><small>MODE &rsaquo;</small><b></b><span></span></button>
+            <button id="map-pick" class="pick"><small>MAP &rsaquo;</small><b></b><span></span></button>
+            <select id="mode" hidden>
+              <option value="rounds">Rounds</option>
+              <option value="tdm">Team deathmatch</option>
+              <option value="ffa">Free-for-all</option>
             </select>
-          </label>
-          <label class="field">Map <select id="map"></select></label>
-        </div>
-        <div class="row">
-          <button id="play" disabled>Loading&hellip;</button>
-          <button id="create" class="alt" disabled>Create room</button>
-        </div>
-        <div class="row join">
-          <input id="code" maxlength="4" placeholder="CODE" aria-label="Room code" autocomplete="off" spellcheck="false" />
-          <button id="join" class="alt" disabled>Join room</button>
+            <select id="map" hidden></select>
+          </div>
+          <button id="play" class="go" disabled><b>LOADING&hellip;</b><span></span></button>
+          <button id="start" class="go" hidden><b>START MATCH</b><span></span></button>
+          <button id="resume" class="go alt" hidden><b>BACK TO THE MATCH</b><span></span></button>
+          <p id="error" role="alert"></p>
         </div>
       </section>
 
-      <section id="lobby" hidden>
-        <p class="room">Room <b id="room-code">----</b></p>
-        <div class="row share">
-          <input id="link" readonly aria-label="Invite link" />
-          <button id="copy" class="small">Copy link</button>
-        </div>
-        <p class="hint" id="lobby-hint"></p>
-        <ul id="players"></ul>
-        <p class="hint" id="settings"></p>
-        <div class="row">
-          <button id="start">Start match</button>
-          <button id="resume" class="alt" hidden>Back to the match</button>
-          <button id="leave" class="alt">Leave room</button>
-        </div>
+      <section id="loadout" class="page panel" hidden>
+        <h2>Loadout</h2>
+        <p class="hint">Free-for-all and team deathmatch give you the first five. In Rounds you buy any of them with credits.</p>
+        <div id="guns" class="grid"></div>
+      </section>
+
+      <section id="operatives" class="page panel" hidden>
+        <h2>Operatives</h2>
+        <p class="hint">Who you play is picked for you each match; your team colour lights their trim.</p>
+        <div id="ops" class="grid"></div>
+      </section>
+
+      <section id="career" class="page panel" hidden>
+        <h2>Career</h2>
+        <p class="hint">Kept in this browser.</p>
+        <div id="stats" class="grid stats"></div>
       </section>
 
       <section id="paused" hidden>
-        <div class="row">
-          <button id="back">Resume</button>
-          <button id="quit" class="alt">Leave match</button>
+        <div class="pause-card">
+          <h2>Paused</h2>
+          <button id="back" class="go"><b>RESUME</b></button>
+          <button id="quit" class="ghost">Leave match</button>
         </div>
       </section>
 
-      <p class="keys">
-        <b>Click</b> shoot &middot; <b>Right-click</b> aim &middot; <b>1</b>&ndash;<b>5</b>/<b>wheel</b> guns &middot; <b>R</b> reload &middot;
-        <b>WASD</b> move &middot; <b>Space</b> jump &middot; <b>Shift</b> sprint &middot; <b>C</b> crouch &middot; <b>C</b> at a sprint slide &middot; hold <b>Space</b> at a ledge to climb &middot; <b>B</b> buy (Rounds) &middot; <b>F</b> sun-strike &middot; <b>Tab</b> scores &middot; <b>Esc</b> menu
-      </p>
-      <p class="note">Rooms hold up to 8 players; bots fill the empty places. Kill streaks: 3 kills in one life put up a recon drone that shows every enemy on your radar; 5 earn a sun-strike. In Rounds you buy guns with credits from kills and rounds, and a team that keeps losing is paid more each round. The host's browser runs the match, so the room ends if the host leaves.</p>
-      <p id="error" role="alert"></p>
+      <div id="settings-panel" class="panel modal" hidden>
+        <h2>Settings</h2>
+        <label class="field">Mouse sensitivity <input id="sens" type="range" min="0.3" max="3" step="0.05" /> <span id="sens-val"></span></label>
+        <h3>Controls</h3>
+        <dl class="keys">
+          <dt>Click</dt><dd>Shoot</dd><dt>Right-click</dt><dd>Aim / scope</dd>
+          <dt>WASD</dt><dd>Move</dd><dt>Shift</dt><dd>Sprint</dd>
+          <dt>Space</dt><dd>Jump; hold at a ledge to climb</dd><dt>C</dt><dd>Crouch; at a sprint, slide</dd>
+          <dt>1&ndash;5 / wheel</dt><dd>Guns</dd><dt>R</dt><dd>Reload</dd>
+          <dt>B</dt><dd>Buy menu (Rounds)</dd><dt>F</dt><dd>Call sun-strike</dd>
+          <dt>Tab</dt><dd>Scores</dd><dt>Esc</dt><dd>Menu</dd>
+        </dl>
+        <p class="hint">Streaks: 3 kills in one life put up a recon drone that shows every enemy on your radar; 5 earn a sun-strike. Rooms hold up to 8 players, bots fill the rest, and the host's browser runs the match.</p>
+        <button id="settings-close" class="ghost">Done</button>
+      </div>
     </div>
     <script type="module" src="main.js"></script>
   </body>

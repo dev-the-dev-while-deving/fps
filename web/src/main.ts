@@ -23,7 +23,9 @@ const nameInput = $<HTMLInputElement>("#name");
 const modeSelect = $<HTMLSelectElement>("#mode");
 const mapSelect = $<HTMLSelectElement>("#map");
 const codeInput = $<HTMLInputElement>("#code");
-const setup = $(".setup");
+const modePick = $<HTMLButtonElement>("#mode-pick");
+const mapPick = $<HTMLButtonElement>("#map-pick");
+const sensInput = $<HTMLInputElement>("#sens");
 const buttons = {
   play: $<HTMLButtonElement>("#play"),
   create: $<HTMLButtonElement>("#create"),
@@ -31,13 +33,13 @@ const buttons = {
   start: $<HTMLButtonElement>("#start"),
   resume: $<HTMLButtonElement>("#resume"),
   leave: $<HTMLButtonElement>("#leave"),
-  copy: $<HTMLButtonElement>("#copy"),
   back: $<HTMLButtonElement>("#back"),
   quit: $<HTMLButtonElement>("#quit"),
 };
 
-/** Mouse radians per pixel (divided by the zoom when aiming). */
+/** Mouse radians per pixel at sensitivity 1 (divided by the zoom when aiming). */
 const SENSITIVITY = 0.0022;
+let sensitivity = Number(localStorage.getItem("afterglow-sens")) || 1;
 /** How often the host sends the match to guests, ms. */
 const SNAPSHOT_MS = 50;
 
@@ -93,17 +95,76 @@ function myName(): string {
   return nameInput.value.trim().slice(0, 16) || "Player";
 }
 
-/** Show the menu with one of its sections. */
+type Tab = "play" | "loadout" | "operatives" | "career";
+const TABS: Tab[] = ["play", "loadout", "operatives", "career"];
+
+/** Show the menu: the home screen (with the room, if in one) or the pause card over the match. */
 function showMenu(section: "home" | "lobby" | "paused") {
-  for (const s of ["home", "lobby", "paused"]) $(`#${s}`).hidden = s !== section;
+  const paused = section === "paused";
+  $("#paused").hidden = !paused;
+  menu.classList.toggle("hero", !paused);
+  showTab("play", paused);
   menu.hidden = false;
   hud.hidden = true;
   scope.hidden = true;
   playing = false;
   held.clear();
   firing = aiming = false;
-  if (section === "lobby") drawLobby();
+  drawLobby();
 }
+
+function showTab(tab: Tab, none = false) {
+  $("#home").hidden = none || tab !== "play";
+  for (const t of TABS.slice(1)) $(`#${t}`).hidden = none || t !== tab;
+  document.querySelectorAll<HTMLButtonElement>(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  menu.dataset.tab = none ? "" : tab;
+  if (tab === "career") drawCareer();
+}
+
+const MODES: Record<string, [string, string]> = {
+  rounds: ["Rounds", "5v5 · one life · buy guns"],
+  tdm: ["Team deathmatch", "5v5 · respawns · to 30"],
+  ffa: ["Free-for-all", "Up to 8 · to 20 kills"],
+};
+const MAP_NOTES: Record<string, string> = {
+  neon: "Street, long lanes", freight: "Containers, close", plaza: "Open square, cover", underpass: "Tunnels, tight", rooftops: "Heights, jumps",
+};
+
+function setGo(b: HTMLButtonElement, title: string, sub = "") {
+  b.innerHTML = `<b>${esc(title)}</b><span>${esc(sub)}</span>`;
+}
+
+/** Career numbers kept in this browser. */
+type Career = { matches: number; wins: number; kills: number; deaths: number };
+function career(): Career {
+  try {
+    return { matches: 0, wins: 0, kills: 0, deaths: 0, ...JSON.parse(localStorage.getItem("afterglow-career") || "{}") };
+  } catch {
+    return { matches: 0, wins: 0, kills: 0, deaths: 0 };
+  }
+}
+function xpOf(c: Career): number {
+  return c.kills * 25 + c.matches * 50 + c.wins * 100;
+}
+const XP_PER_LEVEL = 500;
+function drawProfile() {
+  const xp = xpOf(career());
+  $("#level").textContent = String(1 + Math.floor(xp / XP_PER_LEVEL));
+  $("#xp").style.width = `${((xp % XP_PER_LEVEL) / XP_PER_LEVEL) * 100}%`;
+  $("#badge").textContent = myName().slice(0, 1).toUpperCase();
+}
+function drawCareer() {
+  const c = career();
+  const kd = c.deaths ? (c.kills / c.deaths).toFixed(2) : c.kills.toFixed(2);
+  const rate = c.matches ? `${Math.round((c.wins / c.matches) * 100)}%` : "–";
+  const level = 1 + Math.floor(xpOf(c) / XP_PER_LEVEL);
+  $("#stats").innerHTML = [
+    ["Level", String(level)], ["Matches", String(c.matches)], ["Wins", String(c.wins)], ["Win rate", rate],
+    ["Kills", String(c.kills)], ["Deaths", String(c.deaths)], ["K/D", kd],
+  ].map(([k, v]) => `<div class="card"><small>${k}</small><b>${v}</b></div>`).join("");
+}
+/** Whether the match now on has been counted in the career yet. */
+let counted = true;
 
 /** Into the match: hide the menu and capture the mouse. */
 function enterPlay(lock = true) {
@@ -120,31 +181,67 @@ function pause() {
   showMenu(host || guest ? "lobby" : "paused");
 }
 
+/** The home screen's party strip, buttons and pickers, for where we are (alone, hosting or a guest). */
 function drawLobby() {
   const code = host?.code ?? guest?.code ?? "";
-  $("#room-code").textContent = code;
-  $<HTMLInputElement>("#link").value = `${location.origin}${location.pathname}?room=${code}`;
-  const players = host ? [myName(), ...host.members.map((m) => m.name)] : lobbyState.players;
-  $("#players").innerHTML =
-    players.map((p, i) => `<li>${esc(p)}${i === 0 ? " <small>host</small>" : ""}</li>`).join("") +
-    (players.length < MAX_PLAYERS ? `<li class="bots">${MAX_PLAYERS - players.length} more places, bots fill them</li>` : "");
+  const inRoom = !!(host || guest);
   const isHost = !!host;
-  // The host picks the mode and map in the lobby.
-  if (isHost && setup.parentElement !== $("#lobby")) $("#lobby").insertBefore(setup, $("#settings"));
-  if (!isHost && setup.parentElement !== $("#home")) $("#home").insertBefore(setup, $("#home .row"));
-  const mapName = (id: string) => maps.find(([m]) => m === id)?.[1] ?? id;
-  const mode = (id: string) => (id === "tdm" ? "Team deathmatch" : id === "rounds" ? "Rounds" : "Free-for-all deathmatch");
-  $("#settings").textContent = isHost ? "" : `${mode(lobbyState.mode)} on ${mapName(lobbyState.map)}`;
-  $("#lobby-hint").textContent = isHost
-    ? "Send your friends the link (or the code). Start when everyone is in; people can also join mid-match."
-    : started
-      ? "The match is on."
-      : "Waiting for the host to start the match.";
-  buttons.start.hidden = !isHost;
-  buttons.start.textContent = started ? "Restart match" : "Start match";
-  buttons.resume.hidden = !started;
-  buttons.resume.textContent = isHost ? "Back to the match" : "Play";
+  $<HTMLInputElement>("#link").value = code ? `${location.origin}${location.pathname}?room=${code}` : "";
+  const players = host ? [myName(), ...host.members.map((m) => m.name)] : guest ? lobbyState.players : [myName()];
+  const meAt = guest ? players.indexOf(myName()) : 0;
+  const shown = players.slice(0, 4).map((p, i) =>
+    `<li class="${i === meAt ? "you" : "on"}"><b>${esc(p)}</b><small>${i === meAt ? "You" : ""}${inRoom && i === 0 ? (i === meAt ? " · host" : "Host") : ""}</small></li>`);
+  const extra = players.length - 4;
+  if (extra > 0) shown[3] = `<li class="on"><b>+${extra + 1} more</b><small>in the room</small></li>`;
+  for (let i = shown.length; i < 4; i++) shown.push(`<li class="bots" data-invite><b>+ INVITE</b><small>Bot until filled</small></li>`);
+  $("#players").innerHTML = shown.join("");
+  $("#party-count").textContent = `PARTY ${players.length}/${MAX_PLAYERS}`;
+  $("#room-line").textContent = code ? `ROOM ${code} · COPY LINK` : "";
+  codeInput.hidden = buttons.join.hidden = buttons.create.hidden = inRoom;
+  buttons.leave.hidden = !inRoom;
   buttons.leave.textContent = isHost ? "Close room" : "Leave room";
+  buttons.play.hidden = inRoom;
+  buttons.start.hidden = !isHost;
+  buttons.resume.hidden = !(inRoom && started);
+  const mode = guest ? lobbyState.mode : modeSelect.value;
+  const map = guest ? lobbyState.map : mapSelect.value;
+  const mapName = maps.find(([m]) => m === map)?.[1] ?? map;
+  const [modeName, modeNote] = MODES[mode] ?? [mode, ""];
+  modePick.querySelector("b")!.textContent = modeName;
+  modePick.querySelector("span")!.textContent = modeNote;
+  mapPick.querySelector("b")!.textContent = mapName;
+  mapPick.querySelector("span")!.textContent = MAP_NOTES[map] ?? "";
+  modePick.disabled = mapPick.disabled = !!guest;
+  const what = `${modeName} on ${mapName}`;
+  if (!buttons.play.disabled) setGo(buttons.play, "PLAY", `${what} · bots fill empty slots`);
+  setGo(buttons.start, started ? "RESTART" : "START MATCH", what);
+  setGo(buttons.resume, isHost ? "BACK TO THE MATCH" : "PLAY", "");
+  $("#lobby-hint").textContent = isHost
+    ? "Send friends the room link. Start when everyone is in; people can also join mid-match."
+    : guest
+      ? started ? "The match is on." : `Waiting for the host to start ${what}.`
+      : "";
+  drawProfile();
+}
+
+/** Step a hidden select to its next option, as the pickers do. */
+function cycle(sel: HTMLSelectElement) {
+  sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length;
+  sel.dispatchEvent(new Event("change"));
+  drawLobby();
+}
+
+async function copyLink() {
+  const link = $<HTMLInputElement>("#link").value;
+  if (!link) return;
+  const line = $("#room-line");
+  try {
+    await navigator.clipboard.writeText(link);
+    line.textContent = "LINK COPIED";
+  } catch {
+    line.textContent = link;
+  }
+  setTimeout(drawLobby, 1600);
 }
 
 function setBusy(busy: boolean) {
@@ -157,7 +254,7 @@ function leaveRoom(game: Game, why = "") {
   guest?.end("");
   host = guest = undefined;
   started = false;
-  game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true);
+  game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true); counted = false;
   showMenu("home");
   error.textContent = why;
   history.replaceState(null, "", location.pathname + location.search.replace(/([?&])room=[^&]*&?/, "$1").replace(/[?&]$/, ""));
@@ -210,7 +307,7 @@ function startRoomMatch(game: Game) {
   const people = [myName(), ...host.members.map((m) => m.name)];
   const seed = Math.floor(Math.random() * 1e9);
   started = true;
-  game.start(mapSelect.value, modeSelect.value, people.join("\n"), seed, 0, true);
+  game.start(mapSelect.value, modeSelect.value, people.join("\n"), seed, 0, true); counted = false;
   host.members.forEach((m, i) => {
     m.fighter = i + 1;
     host!.send(m, { t: "start", map: mapSelect.value, mode: modeSelect.value, seed, me: i + 1, people });
@@ -247,7 +344,7 @@ async function joinRoom(game: Game, code: string) {
         if (!menu.hidden) drawLobby();
         break;
       case "start":
-        game.start(m.map, m.mode, m.people.join("\n"), m.seed, m.me, false);
+        game.start(m.map, m.mode, m.people.join("\n"), m.seed, m.me, false); counted = false;
         lobbyState.map = m.map;
         lobbyState.mode = m.mode;
         started = true;
@@ -397,6 +494,18 @@ function drawHud(game: Game) {
   hitmark.classList.toggle("head", head > 0);
   hitmark.classList.toggle("kill", sinceKill < 0.3);
   hurt.style.opacity = String(Math.max(0, 0.7 - sinceHurt * 1.4));
+  if (result >= 0 && !counted) {
+    counted = true;
+    const mine = game.scoreboard().split("\n").map((l) => l.split("|")).find((r) => r[5] === "1");
+    const c = career();
+    c.matches += 1;
+    if (result === 1) c.wins += 1;
+    c.kills += Number(mine?.[2] ?? 0);
+    c.deaths += Number(mine?.[3] ?? 0);
+    localStorage.setItem("afterglow-career", JSON.stringify(c));
+    drawProfile();
+    drawCareer();
+  }
   if (result >= 0) {
     const title = result === 1 ? "VICTORY" : ffa ? `${game.winner_name().toUpperCase()} WINS` : "DEFEAT";
     banner.innerHTML = `${esc(title)}<small>Next match in ${Math.ceil(nextIn)}</small>`;
@@ -447,14 +556,49 @@ async function start() {
   nameInput.addEventListener("change", () => {
     localStorage.setItem("afterglow-name", myName());
     if (host) host.broadcast(hostLobbyMessage());
+    drawLobby();
   });
   for (const s of [modeSelect, mapSelect]) s.addEventListener("change", () => host?.broadcast(hostLobbyMessage()));
   setBusy(false);
-  buttons.play.textContent = "PLAY VS BOTS";
-  game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true);
+  drawLobby();
+  $("#guns").innerHTML = guns
+    .map(([name, mag, auto, zoom, price, pistol], i) => {
+      const carried = i < 5;
+      return `<div class="card"><span class="tag${carried ? "" : " buy"}">${carried ? "ALL MODES" : "ROUNDS ONLY"}</span><b>${esc(name)}</b>` +
+        `<small>${KINDS[i] ?? ""} · ${auto === "1" ? "full auto" : "single shot"} · ${mag} rounds${Number(zoom) > 1.5 ? ` · ${zoom}× scope` : ""}</small>` +
+        `<small>${Number(price) ? `${price} credits in Rounds` : pistol === "1" ? "Free sidearm" : ""}</small></div>`;
+    })
+    .join("");
+  $("#ops").innerHTML = [
+    ["Vanguard", "Riot armour, visor lit in team colour."],
+    ["Warden", "Field soldier, light kit."],
+    ["Drift", "Vacuum suit with glowing seams."],
+    ["Cipher", "Sci-fi scout, lit trim."],
+  ].map(([n, d]) => `<div class="card"><b>${n}</b><small>${d}</small></div>`).join("");
+  document.querySelectorAll<HTMLButtonElement>(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab as Tab)));
+  modePick.addEventListener("click", () => cycle(modeSelect));
+  mapPick.addEventListener("click", () => cycle(mapSelect));
+  $("#room-line").addEventListener("click", copyLink);
+  $("#players").addEventListener("click", (e) => {
+    if (!(e.target as HTMLElement).closest("[data-invite]")) return;
+    if (host) copyLink();
+    else if (!guest) createRoom(game);
+  });
+  const settings = $("#settings-panel");
+  const showSens = () => ($("#sens-val").textContent = sensitivity.toFixed(2));
+  sensInput.value = String(sensitivity);
+  showSens();
+  sensInput.addEventListener("input", () => {
+    sensitivity = Number(sensInput.value);
+    localStorage.setItem("afterglow-sens", String(sensitivity));
+    showSens();
+  });
+  $("#settings-open").addEventListener("click", () => (settings.hidden = !settings.hidden));
+  $("#settings-close").addEventListener("click", () => (settings.hidden = true));
+  game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true); counted = false;
 
   buttons.play.addEventListener("click", () => {
-    game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true);
+    game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true); counted = false;
     enterPlay();
   });
   buttons.create.addEventListener("click", () => createRoom(game));
@@ -466,24 +610,13 @@ async function start() {
   buttons.leave.addEventListener("click", () => leaveRoom(game));
   buttons.back.addEventListener("click", () => enterPlay());
   buttons.quit.addEventListener("click", () => leaveRoom(game));
-  buttons.copy.addEventListener("click", async () => {
-    const link = $<HTMLInputElement>("#link");
-    try {
-      await navigator.clipboard.writeText(link.value);
-      buttons.copy.textContent = "Copied";
-    } catch {
-      link.select();
-      buttons.copy.textContent = "Press Ctrl+C";
-    }
-    setTimeout(() => (buttons.copy.textContent = "Copy link"), 1500);
-  });
 
   // For automated checks: the game and ways to drive it without a real mouse.
   (window as unknown as { afterglow: unknown }).afterglow = {
     game,
     backend: game.backend(),
     play: () => {
-      game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true);
+      game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true); counted = false;
       enterPlay(false);
     },
     create: () => createRoom(game),
@@ -515,6 +648,7 @@ async function start() {
       modeSelect.value = mode;
       mapSelect.value = map;
       host?.broadcast(hostLobbyMessage());
+      drawLobby();
     },
   };
 
@@ -527,8 +661,8 @@ async function start() {
   let zoom = 1;
   document.addEventListener("mousemove", (e) => {
     if (document.pointerLockElement !== canvas) return;
-    turnRight += (e.movementX * SENSITIVITY) / zoom;
-    turnUp -= (e.movementY * SENSITIVITY) / zoom;
+    turnRight += (e.movementX * SENSITIVITY * sensitivity) / zoom;
+    turnUp -= (e.movementY * SENSITIVITY * sensitivity) / zoom;
   });
   let pendingSwitch = 0;
   window.addEventListener("keydown", (e) => {
@@ -583,7 +717,7 @@ async function start() {
     // Someone who has played before joins straight away; a newcomer picks a name first.
     if (localStorage.getItem("afterglow-name")) joinRoom(game, room);
     else {
-      error.textContent = `You're invited to room ${codeInput.value}: pick a name, then press Join room.`;
+      error.textContent = `You're invited to room ${codeInput.value}: set your callsign (top right), then press Join.`;
       nameInput.focus();
       nameInput.select();
     }
@@ -631,5 +765,5 @@ async function start() {
 start().catch((e) => {
   console.error(e);
   error.textContent = `The game could not start: ${e instanceof Error ? e.message : String(e)}`;
-  buttons.play.textContent = "UNAVAILABLE";
+  setGo(buttons.play, "UNAVAILABLE");
 });
