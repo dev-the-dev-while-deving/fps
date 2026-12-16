@@ -9,6 +9,10 @@
   },
   "devDependencies": {
     "esbuild": "0.25.12",
+    "peer": "1.0.2",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "peerjs": "1.5.5"
   }
 }

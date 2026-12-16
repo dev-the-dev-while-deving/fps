@@ -23,7 +23,7 @@ canvas { display: block; width: 100vw; height: 100vh; image-rendering: pixelated
 h1 { margin: 0; font-size: clamp(40px, 9vw, 96px); letter-spacing: 0.18em; color: var(--dawn); text-shadow: 0 0 18px #ff8a4a99, 0 0 2px #fff; }
 .tag { margin: 0 0 16px; color: var(--cyan); letter-spacing: 0.3em; text-transform: uppercase; font-size: 13px; }
 button {
-  font: 600 18px system-ui, sans-serif; letter-spacing: 0.2em; padding: 12px 40px; border-radius: 4px; cursor: pointer;
+  font: 600 16px system-ui, sans-serif; letter-spacing: 0.16em; padding: 12px 28px; border-radius: 4px; cursor: pointer;
   color: #0d0f1a; background: var(--cyan); border: 0; box-shadow: 0 0 22px #33d9ff88;
 }
 button:disabled { opacity: 0.5; cursor: progress; }
@@ -70,3 +70,40 @@ button:focus-visible { outline: 3px solid var(--dawn); outline-offset: 3px; }
 #hitmark.head { background: linear-gradient(var(--dawn), var(--dawn)) center / 2px 100% no-repeat, linear-gradient(var(--dawn), var(--dawn)) center / 100% 2px no-repeat; }
 #hitmark.kill { width: 36px; height: 36px; }
 #hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; box-shadow: inset 0 0 160px 40px #ff2060; }
+#menu section { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+#menu section[hidden] { display: none; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; align-items: center; }
+.setup { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+.field { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: #f3ece4aa; }
+input, select {
+  font: 500 16px system-ui, sans-serif; color: #f3ece4; background: #0d0f1acc; border: 1px solid #ffffff33; border-radius: 4px; padding: 9px 12px;
+}
+input:focus-visible, select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+#name { width: 240px; }
+#code { width: 120px; text-align: center; letter-spacing: 0.35em; text-transform: uppercase; font-weight: 700; }
+button.alt { background: transparent; color: var(--cyan); border: 1px solid var(--cyan); box-shadow: none; }
+button.small { font-size: 13px; padding: 9px 16px; letter-spacing: 0.1em; }
+button[hidden] { display: none; }
+.room { margin: 0; font-size: 18px; letter-spacing: 0.15em; text-transform: uppercase; }
+.room b { font-size: 40px; color: var(--dawn); letter-spacing: 0.3em; display: block; text-shadow: 0 0 14px #ff8a4a88; }
+#link { width: min(420px, 70vw); font-size: 13px; }
+.hint { margin: 0; color: #f3ece4bb; font-size: 14px; max-width: 520px; }
+#players { list-style: none; margin: 4px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; max-width: 560px; }
+#players li { background: #33d9ff22; border: 1px solid #33d9ff66; border-radius: 3px; padding: 4px 10px; }
+#players li small { color: var(--dawn); text-transform: uppercase; font-size: 10px; letter-spacing: 0.1em; }
+#players li.bots { background: none; border-style: dashed; border-color: #ffffff33; color: #f3ece499; }
+#score .label { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 11px; color: #fff8; letter-spacing: 0.1em; text-transform: uppercase; }
+#ammo .name { font-size: 13px; letter-spacing: 0.15em; text-transform: uppercase; color: #f3ece4cc; }
+#ammo .slots { display: flex; gap: 4px; justify-content: flex-end; margin-top: 6px; }
+#ammo .slots span { width: 20px; height: 20px; font-size: 11px; line-height: 20px; text-align: center; border: 1px solid #fff4; border-radius: 2px; color: #fff8; }
+#ammo .slots span.on { border-color: var(--dawn); color: var(--dawn); background: #ffb07022; }
+#board td small { color: #fff7; font-size: 10px; text-transform: uppercase; }
+#crosshair[hidden] { display: none; }
+#scope { position: fixed; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(#000c, #000c) center / 1px 100% no-repeat,
+    linear-gradient(#000c, #000c) center / 100% 1px no-repeat,
+    radial-gradient(circle at center, transparent 0, transparent min(38vh, 38vw), #000 calc(min(38vh, 38vw) + 2px));
+}
+#scope::after { content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--magenta); box-shadow: 0 0 6px var(--magenta); }
+#scope[hidden] { display: none; }

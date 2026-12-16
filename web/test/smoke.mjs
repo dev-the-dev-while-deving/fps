@@ -38,7 +38,7 @@ try {
   await page.waitForFunction(() => !document.getElementById("play").disabled, null, { timeout: 120000 });
   check(true, `game started on ${await page.evaluate(() => window.afterglow.backend)}`);
   await page.screenshot({ path: path.join(out, "menu.png") });
-  await page.evaluate(() => window.afterglow.play());
+  await page.evaluate(() => { window.afterglow.setup("tdm", "neon"); window.afterglow.play(); });
   await page.waitForTimeout(1500);
   const before = await page.evaluate(() => Array.from(window.afterglow.game.status()));
   await page.screenshot({ path: path.join(out, "spawn.png") });
@@ -60,6 +60,27 @@ try {
   const ammo = await page.evaluate(() => window.afterglow.game.hud()[1]);
   check(ammo < 30, `holding the trigger fires (${ammo} rounds left)`);
   check(await page.evaluate(() => !document.getElementById("hud").hidden), "the HUD shows while playing");
+  // Guns: change to the sniper (slot 4) and aim down its scope.
+  await page.evaluate(() => window.afterglow.select(4));
+  await page.waitForTimeout(600);
+  await page.evaluate(() => window.afterglow.aim(true));
+  await page.waitForTimeout(300);
+  const gun = await page.evaluate(() => Array.from(window.afterglow.game.hud()));
+  await page.screenshot({ path: path.join(out, "scoped.png") });
+  await page.evaluate(() => window.afterglow.aim(false));
+  check(gun[17] === 3 && gun[2] === 5, `key 4 changes to the Rail Sniper (slot ${gun[17]}, magazine ${gun[2]})`);
+  check(gun[18] > 3, `right mouse zooms the sniper (zoom ${gun[18]})`);
+  await page.evaluate(() => window.afterglow.select(3));
+  await page.waitForTimeout(600);
+  await page.evaluate(() => window.afterglow.trigger(true));
+  await page.waitForTimeout(150);
+  await page.evaluate(() => window.afterglow.trigger(false));
+  await page.waitForTimeout(100);
+  await page.screenshot({ path: path.join(out, "scattergun.png") });
+  const sg = await page.evaluate(() => Array.from(window.afterglow.game.hud()));
+  console.log(`     health ${sg[0]}, respawn ${sg[13]}`);
+  check(sg[17] === 2 && sg[1] === 5, `the Scattergun fires once per pull (${sg[1]} of ${sg[2]} shells left)`);
+  await page.evaluate(() => window.afterglow.select(1));
   // The bots fight on their own: within half a minute somebody scores.
   await page.waitForFunction(() => { const h = window.afterglow.game.hud(); return h[4] + h[5] > 0; }, null, { timeout: 60000 }).catch(() => {});
   const hud = await page.evaluate(() => Array.from(window.afterglow.game.hud()));

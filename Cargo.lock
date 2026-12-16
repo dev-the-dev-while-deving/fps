@@ -13,6 +13,8 @@ name = "afterglow-game"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -35,6 +37,7 @@ dependencies = [
  "apex-render",
  "console_error_panic_hook",
  "glam",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

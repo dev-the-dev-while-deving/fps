@@ -8,28 +8,77 @@
   </head>
   <body>
     <canvas id="view"></canvas>
+    <div id="scope" hidden aria-hidden="true"></div>
     <div id="crosshair" aria-hidden="true"></div>
     <div id="hitmark" aria-hidden="true"></div>
     <div id="hurt" aria-hidden="true"></div>
     <div id="hud" hidden>
-      <div id="score"><span class="us">0</span><span class="to">/ 30</span><span class="them">0</span></div>
+      <div id="score"><span class="us">0</span><span class="to">/ 30</span><span class="them">0</span><span class="label"></span></div>
       <div id="feed" aria-live="polite"></div>
       <div id="health"><div class="bar"><div class="fill"></div></div><span class="num">100</span></div>
-      <div id="ammo"><span class="num">30</span><span class="mag">/ 30</span><div class="reload"></div></div>
+      <div id="ammo">
+        <div class="name"></div>
+        <span class="num">30</span><span class="mag">/ 30</span>
+        <div class="reload"></div>
+        <div class="slots"></div>
+      </div>
       <div id="banner" role="status"></div>
       <div id="board" hidden></div>
     </div>
     <div id="readout" aria-live="off"></div>
     <div id="menu">
       <h1>AFTERGLOW</h1>
-      <p class="tag">Neon Avenue &middot; dawn</p>
-      <button id="play" disabled>Loading&hellip;</button>
+      <p class="tag">Dawn &middot; free-for-all and team deathmatch</p>
+
+      <section id="home">
+        <label class="field">Your name <input id="name" maxlength="16" autocomplete="nickname" spellcheck="false" /></label>
+        <div class="setup">
+          <label class="field">Mode
+            <select id="mode">
+              <option value="ffa">Free-for-all deathmatch (first to 20)</option>
+              <option value="tdm">Team deathmatch (first team to 30)</option>
+            </select>
+          </label>
+          <label class="field">Map <select id="map"></select></label>
+        </div>
+        <div class="row">
+          <button id="play" disabled>Loading&hellip;</button>
+          <button id="create" class="alt" disabled>Create room</button>
+        </div>
+        <div class="row join">
+          <input id="code" maxlength="4" placeholder="CODE" aria-label="Room code" autocomplete="off" spellcheck="false" />
+          <button id="join" class="alt" disabled>Join room</button>
+        </div>
+      </section>
+
+      <section id="lobby" hidden>
+        <p class="room">Room <b id="room-code">----</b></p>
+        <div class="row share">
+          <input id="link" readonly aria-label="Invite link" />
+          <button id="copy" class="small">Copy link</button>
+        </div>
+        <p class="hint" id="lobby-hint"></p>
+        <ul id="players"></ul>
+        <p class="hint" id="settings"></p>
+        <div class="row">
+          <button id="start">Start match</button>
+          <button id="resume" class="alt" hidden>Back to the match</button>
+          <button id="leave" class="alt">Leave room</button>
+        </div>
+      </section>
+
+      <section id="paused" hidden>
+        <div class="row">
+          <button id="back">Resume</button>
+          <button id="quit" class="alt">Leave match</button>
+        </div>
+      </section>
+
       <p class="keys">
-        <b>Click</b> shoot &middot; <b>R</b> reload &middot; <b>WASD</b> move &middot; <b>Mouse</b> look &middot;
-        <b>Space</b> jump &middot; <b>Shift</b> sprint &middot; <b>C</b>/<b>Ctrl</b> crouch &middot; <b>Tab</b> scores &middot;
-        <b>Esc</b> menu
+        <b>Click</b> shoot &middot; <b>Right-click</b> aim &middot; <b>1</b>&ndash;<b>5</b>/<b>wheel</b> guns &middot; <b>R</b> reload &middot;
+        <b>WASD</b> move &middot; <b>Space</b> jump &middot; <b>Shift</b> sprint &middot; <b>C</b> crouch &middot; <b>Tab</b> scores &middot; <b>Esc</b> menu
       </p>
-      <p class="note">Team deathmatch, 5 v 5: you and four cyan bots against five magenta bots. First team to 30 kills wins.<br />Online matches against other players come next.</p>
+      <p class="note">Rooms hold up to 8 players; bots fill the empty places. The host's browser runs the match, so the room ends if the host leaves.</p>
       <p id="error" role="alert"></p>
     </div>
     <script type="module" src="main.js"></script>

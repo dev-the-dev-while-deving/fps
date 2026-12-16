@@ -33,36 +33,105 @@ impl Rng {
     }
 }
 
-/// The pulse rifle.
-pub const MAG: u32 = 30;
-/// Seconds between shots (600 a minute).
-pub const FIRE_INTERVAL: f32 = 0.1;
-pub const RELOAD_TIME: f32 = 1.8;
-pub const DAMAGE: f32 = 24.0;
-pub const HEADSHOT: f32 = 2.0;
-pub const RANGE: f32 = 150.0;
-/// Spread when still and fresh, radians, and how far each shot opens it.
-const SPREAD: f32 = 0.004;
-const BLOOM: f32 = 0.009;
-const BLOOM_MAX: f32 = 0.05;
+/// One kind of gun.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weapon {
+    pub name: &'static str,
+    pub mag: u32,
+    /// Seconds between shots, and to reload.
+    pub interval: f32,
+    pub reload: f32,
+    /// Per pellet, and how many pellets a shot fires.
+    pub damage: f32,
+    pub pellets: u32,
+    pub headshot: f32,
+    /// Spread when still and fresh (radians), how much each shot opens it and the most it opens.
+    pub spread: f32,
+    pub bloom: f32,
+    pub bloom_max: f32,
+    /// Spread is multiplied by this while aiming down the sights.
+    pub aimed: f32,
+    pub range: f32,
+    /// Damage falls from full at `falloff.0` metres to `falloff.2` of it at `falloff.1`.
+    pub falloff: (f32, f32, f32),
+    /// Fires while the trigger is held; otherwise once a pull.
+    pub auto: bool,
+    /// How far the view zooms while aiming.
+    pub zoom: f32,
+}
+
+pub const RIFLE: usize = 0;
+pub const SMG: usize = 1;
+pub const SCATTERGUN: usize = 2;
+pub const SNIPER: usize = 3;
+pub const SIDEARM: usize = 4;
+
+/// The five guns everyone carries, in slot order (keys 1 to 5).
+pub const WEAPONS: [Weapon; 5] = [
+    Weapon { name: "Pulse Rifle", mag: 30, interval: 0.1, reload: 1.8, damage: 24.0, pellets: 1, headshot: 2.0, spread: 0.004, bloom: 0.009, bloom_max: 0.05, aimed: 0.4, range: 150.0, falloff: (40.0, 90.0, 0.7), auto: true, zoom: 1.35 },
+    Weapon { name: "Vector SMG", mag: 40, interval: 0.065, reload: 1.6, damage: 16.0, pellets: 1, headshot: 1.5, spread: 0.012, bloom: 0.006, bloom_max: 0.06, aimed: 0.6, range: 100.0, falloff: (12.0, 35.0, 0.5), auto: true, zoom: 1.15 },
+    Weapon { name: "Scattergun", mag: 6, interval: 0.8, reload: 2.4, damage: 14.0, pellets: 8, headshot: 1.5, spread: 0.07, bloom: 0.0, bloom_max: 0.0, aimed: 0.8, range: 45.0, falloff: (7.0, 20.0, 0.25), auto: false, zoom: 1.1 },
+    Weapon { name: "Rail Sniper", mag: 5, interval: 1.2, reload: 2.6, damage: 90.0, pellets: 1, headshot: 2.5, spread: 0.06, bloom: 0.0, bloom_max: 0.0, aimed: 0.015, range: 300.0, falloff: (300.0, 301.0, 1.0), auto: false, zoom: 3.5 },
+    Weapon { name: "Sidearm", mag: 12, interval: 0.2, reload: 1.3, damage: 30.0, pellets: 1, headshot: 2.0, spread: 0.006, bloom: 0.012, bloom_max: 0.04, aimed: 0.5, range: 120.0, falloff: (25.0, 60.0, 0.6), auto: false, zoom: 1.25 },
+];
+
+/// Seconds to put one gun away and bring out another.
+pub const SWITCH_TIME: f32 = 0.35;
 const MOVE_SPREAD: f32 = 0.012;
 pub const HEALTH: f32 = 100.0;
 pub const RESPAWN: f32 = 3.0;
 /// Health comes back after this long without being hit, at REGEN a second.
 const REGEN_DELAY: f32 = 4.0;
 const REGEN: f32 = 25.0;
-pub const SCORE_TO_WIN: u32 = 30;
 /// Seconds the result shows before the next match starts.
 pub const BETWEEN_MATCHES: f32 = 8.0;
 /// A head is the top of the body.
 const HEAD: f32 = 0.26;
 
+/// How a match is played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Two teams; the first team to 30 kills wins.
+    Team,
+    /// Everyone for themselves; the first fighter to 20 kills wins.
+    FreeForAll,
+}
+
+impl Mode {
+    pub fn target(self) -> u32 {
+        match self {
+            Mode::Team => 30,
+            Mode::FreeForAll => 20,
+        }
+    }
+    /// How many fighters (people and bots) a match holds.
+    pub fn size(self) -> usize {
+        match self {
+            Mode::Team => 10,
+            Mode::FreeForAll => 8,
+        }
+    }
+    pub fn from_name(name: &str) -> Mode {
+        if name.eq_ignore_ascii_case("ffa") || name.eq_ignore_ascii_case("deathmatch") { Mode::FreeForAll } else { Mode::Team }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Team => "tdm",
+            Mode::FreeForAll => "ffa",
+        }
+    }
+}
+
 /// What a fighter asks for in one step.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
     pub input: Input,
     pub fire: bool,
     pub reload: bool,
+    /// Aim down the sights (tighter spread, zoom).
+    pub aim: bool,
+    /// Change to the gun in this slot (1 to 5); 0 keeps the current one.
+    pub switch: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,9 +143,9 @@ pub struct Gun {
     pub bloom: f32,
 }
 
-impl Default for Gun {
-    fn default() -> Self {
-        Self { ammo: MAG, cooldown: 0.0, reloading: 0.0, bloom: 0.0 }
+impl Gun {
+    fn full(w: &Weapon) -> Self {
+        Self { ammo: w.mag, cooldown: 0.0, reloading: 0.0, bloom: 0.0 }
     }
 }
 
@@ -109,7 +178,13 @@ pub struct Fighter {
     /// Seconds until respawn while dead; seconds since death in `dead_for`.
     pub respawn_in: f32,
     pub dead_for: f32,
-    pub gun: Gun,
+    /// Every gun's state, the one in hand, and seconds left of changing guns.
+    pub guns: [Gun; 5],
+    pub weapon: usize,
+    pub switching: f32,
+    /// Whether the trigger was held last step (semi-automatic guns fire once a pull) and the sights are up.
+    pub trigger_was: bool,
+    pub aiming: bool,
     pub kills: u32,
     pub deaths: u32,
     /// Seconds since this fighter last fired and was last hit.
@@ -128,13 +203,26 @@ impl Fighter {
             alive: true,
             respawn_in: 0.0,
             dead_for: 0.0,
-            gun: Gun::default(),
+            guns: WEAPONS.map(|w| Gun::full(&w)),
+            weapon: RIFLE,
+            switching: 0.0,
+            trigger_was: false,
+            aiming: false,
             kills: 0,
             deaths: 0,
             since_shot: 10.0,
             since_hurt: 10.0,
             brain: bot.map(|skill| Brain { skill, ..Default::default() }),
         }
+    }
+
+    /// The gun in hand.
+    pub fn gun(&self) -> &Gun {
+        &self.guns[self.weapon]
+    }
+
+    pub fn is_bot(&self) -> bool {
+        self.brain.is_some()
     }
 
     /// Where shots leave from: the eye for aiming.
@@ -175,39 +263,107 @@ pub struct Match {
     pub world: World,
     pub spawns: [Vec<(Vec3, f32)>; 2],
     pub arena: Arena,
+    pub mode: Mode,
     pub fighters: Vec<Fighter>,
+    /// Each person's latest controls, by fighter (bots ignore theirs).
+    pub controls: Vec<Controls>,
+    /// Team kills (team mode).
     pub score: [u32; 2],
     pub time: f32,
     /// Seconds until the next match while a result is showing.
     pub over_in: Option<f32>,
+    /// The winning team (team mode) or fighter (free-for-all).
     pub winner: Option<usize>,
     pub events: Vec<Event>,
     rng: Rng,
 }
 
-const NAMES: [[&str; 5]; 2] = [["You", "Vega", "Halo", "Kite", "Rook"], ["Nyx", "Vandal", "Echo", "Jinx", "Sable"]];
+const BOT_NAMES: [&str; 12] = ["Vega", "Nyx", "Halo", "Vandal", "Kite", "Echo", "Rook", "Jinx", "Sable", "Onyx", "Wren", "Ash"];
 
 impl Match {
-    /// A 5 v 5 match: fighter 0 is the human on team 0, everyone else a bot.
-    pub fn new(world: World, spawns: [Vec<(Vec3, f32)>; 2], arena: Arena, seed: u64) -> Match {
+    /// A match for `people` (fighters 0, 1, ... in that order) with bots filling the other places. In team mode
+    /// people alternate between the teams.
+    pub fn new(world: World, spawns: [Vec<(Vec3, f32)>; 2], arena: Arena, mode: Mode, people: &[String], seed: u64) -> Match {
         let mut rng = Rng::new(seed);
+        let size = mode.size().max(people.len());
         let mut fighters = Vec::new();
-        for team in 0..2 {
-            for (i, name) in NAMES[team].iter().enumerate() {
-                let (at, yaw) = spawns[team][i % spawns[team].len()];
-                let bot = if team == 0 && i == 0 { None } else { Some(0.35 + 0.5 * rng.f()) };
-                fighters.push(Fighter::new(name, team, at, yaw, bot));
-            }
+        let mut bots = 0;
+        for i in 0..size {
+            let team = match mode {
+                Mode::Team => i % 2,
+                Mode::FreeForAll => i,
+            };
+            let (name, bot) = match people.get(i) {
+                Some(n) => (n.clone(), None),
+                None => {
+                    bots += 1;
+                    (BOT_NAMES[(bots - 1) % BOT_NAMES.len()].to_string(), Some(0.35 + 0.5 * rng.f()))
+                }
+            };
+            fighters.push(Fighter::new(&name, team, Vec3::ZERO, 0.0, bot));
         }
-        let mut m = Match { world, spawns, arena, fighters, score: [0; 2], time: 0.0, over_in: None, winner: None, events: vec![], rng };
-        for i in 0..m.fighters.len() {
-            m.pick_goal(i);
+        let n = fighters.len();
+        let mut m = Match {
+            world,
+            spawns,
+            arena,
+            mode,
+            fighters,
+            controls: vec![Controls::default(); n],
+            score: [0; 2],
+            time: 0.0,
+            over_in: None,
+            winner: None,
+            events: vec![],
+            rng,
+        };
+        for i in 0..n {
+            m.respawn(i);
         }
+        m.events.clear();
         m
     }
 
-    /// Advance by `dt` with the human's controls (fighter 0). Events of this step are in `events`.
-    pub fn step(&mut self, human: &Controls, dt: f32) {
+    /// A person joins mid-match, taking a bot's place (on the smaller team in team mode). Returns their fighter.
+    pub fn join(&mut self, name: &str) -> Option<usize> {
+        let count = |m: &Match, t: usize| m.fighters.iter().filter(|f| f.team == t && !f.is_bot()).count();
+        let team = match self.mode {
+            Mode::Team => Some(if count(self, 0) <= count(self, 1) { 0 } else { 1 }),
+            Mode::FreeForAll => None,
+        };
+        let i = self.fighters.iter().position(|f| f.is_bot() && team.is_none_or(|t| f.team == t))
+            .or_else(|| self.fighters.iter().position(|f| f.is_bot()))?;
+        let f = &mut self.fighters[i];
+        f.name = name.to_string();
+        f.brain = None;
+        f.kills = 0;
+        f.deaths = 0;
+        self.controls[i] = Controls::default();
+        self.respawn(i);
+        Some(i)
+    }
+
+    /// A person leaves: a bot takes over their place.
+    pub fn leave(&mut self, i: usize) {
+        if let Some(f) = self.fighters.get_mut(i) {
+            if f.brain.is_none() {
+                f.brain = Some(Brain { skill: 0.6, ..Default::default() });
+                f.name = BOT_NAMES[i % BOT_NAMES.len()].to_string();
+                self.pick_goal(i);
+            }
+        }
+    }
+
+    /// The leading score: the top team's (team mode) or the top fighter's kills (free-for-all).
+    pub fn lead(&self) -> u32 {
+        match self.mode {
+            Mode::Team => self.score[0].max(self.score[1]),
+            Mode::FreeForAll => self.fighters.iter().map(|f| f.kills).max().unwrap_or(0),
+        }
+    }
+
+    /// Advance by `dt`, with each person's controls from `controls`. Events of this step are in `events`.
+    pub fn step(&mut self, dt: f32) {
         self.events.clear();
         self.time += dt;
         if let Some(t) = &mut self.over_in {
@@ -218,11 +374,7 @@ impl Match {
         }
         let playing = self.over_in.is_none();
         for i in 0..self.fighters.len() {
-            let controls = if self.fighters[i].brain.is_some() {
-                self.think(i, dt)
-            } else {
-                *human
-            };
+            let controls = if self.fighters[i].brain.is_some() { self.think(i, dt) } else { self.controls[i] };
             self.act(i, &controls, dt, playing);
         }
     }
@@ -242,17 +394,54 @@ impl Match {
 
     fn respawn(&mut self, i: usize) {
         let team = self.fighters[i].team;
-        let spots = &self.spawns[team];
-        let (at, yaw) = spots[self.rng.below(spots.len())];
+        let (at, yaw) = match self.mode {
+            Mode::Team => {
+                let spots = &self.spawns[team];
+                spots[self.rng.below(spots.len())]
+            }
+            // Free-for-all: of a few spots tried, the one furthest from everyone alive.
+            Mode::FreeForAll => {
+                let all: Vec<(Vec3, f32)> = self.spawns.iter().flatten().copied().collect();
+                let mut best = (f32::MIN, all[0]);
+                for k in 0..10 {
+                    // Half the tries are the map's spawn points, half open ground anywhere in the arena.
+                    let s = if k % 2 == 0 { all[self.rng.below(all.len())] } else {
+                        let (a, b) = (self.arena.min, self.arena.max);
+                        let p = Vec3::new(a.x + (b.x - a.x) * self.rng.f(), a.y + (b.y - a.y) * self.rng.f(), a.z.max(0.0));
+                        let room = Aabb::new(p - Vec3::new(0.6, 0.6, -0.05), p + Vec3::new(0.6, 0.6, crate::STAND_HEIGHT + 0.2));
+                        if self.world.boxes.iter().any(|b| b.overlaps(&room)) {
+                            continue;
+                        }
+                        let c = (a + b) * 0.5 - p;
+                        (p, c.y.atan2(c.x))
+                    };
+                    let near = self
+                        .fighters
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, f)| *j != i && f.alive)
+                        .map(|(_, f)| (f.body.pos - s.0).length())
+                        .fold(f32::MAX, f32::min);
+                    if near > best.0 {
+                        best = (near, s);
+                    }
+                }
+                best.1
+            }
+        };
         let jitter = Vec3::new(self.rng.signed() * 0.8, self.rng.signed() * 0.8, 0.0);
+        let pick = self.rng.below(WEAPONS.len());
         let f = &mut self.fighters[i];
         f.body = Player::new(at + jitter, yaw);
         f.health = HEALTH;
         f.alive = true;
-        f.gun = Gun::default();
+        f.guns = WEAPONS.map(|w| Gun::full(&w));
+        f.switching = 0.0;
         f.since_hurt = 10.0;
         if let Some(b) = &mut f.brain {
             b.target = None;
+            // Bots carry one favourite gun each life.
+            f.weapon = pick;
         }
         self.pick_goal(i);
         self.events.push(Event::Spawn { who: i });
@@ -275,64 +464,102 @@ impl Match {
             if f.since_hurt > REGEN_DELAY {
                 f.health = (f.health + REGEN * dt).min(HEALTH);
             }
-            let g = &mut f.gun;
-            g.cooldown = (g.cooldown - dt).max(0.0);
-            g.bloom = (g.bloom - dt * 0.12).max(0.0);
-            if g.reloading > 0.0 {
-                g.reloading -= dt;
-                if g.reloading <= 0.0 {
-                    g.reloading = 0.0;
-                    g.ammo = MAG;
+            f.switching = (f.switching - dt).max(0.0);
+            f.aiming = c.aim && f.switching == 0.0;
+            for (k, g) in f.guns.iter_mut().enumerate() {
+                let w = &WEAPONS[k];
+                g.cooldown = (g.cooldown - dt).max(0.0);
+                g.bloom = (g.bloom - dt * 0.12).max(0.0);
+                if g.reloading > 0.0 && k == f.weapon {
+                    g.reloading -= dt;
+                    if g.reloading <= 0.0 {
+                        g.reloading = 0.0;
+                        g.ammo = w.mag;
+                    }
                 }
             }
+            let slot = c.switch as usize;
+            if (1..=WEAPONS.len()).contains(&slot) && slot - 1 != f.weapon {
+                // Changing guns cancels a reload.
+                f.guns[f.weapon].reloading = 0.0;
+                f.weapon = slot - 1;
+                f.switching = SWITCH_TIME;
+            }
         }
+        let held = c.fire;
+        let was = std::mem::replace(&mut self.fighters[i].trigger_was, held);
         let f = &self.fighters[i];
-        if !playing {
+        if !playing || f.switching > 0.0 {
             return;
         }
-        let wants_reload = (c.reload && f.gun.ammo < MAG) || (c.fire && f.gun.ammo == 0);
-        if wants_reload && f.gun.reloading == 0.0 {
-            self.fighters[i].gun.reloading = RELOAD_TIME;
+        let (k, w, g) = (f.weapon, WEAPONS[f.weapon], *f.gun());
+        let wants_reload = (c.reload && g.ammo < w.mag) || (c.fire && g.ammo == 0);
+        if wants_reload && g.reloading == 0.0 {
+            self.fighters[i].guns[k].reloading = w.reload;
             self.events.push(Event::Reload { by: i });
             return;
         }
-        if c.fire && f.gun.ammo > 0 && f.gun.cooldown == 0.0 && f.gun.reloading == 0.0 {
+        let pulled = held && (w.auto || !was);
+        if pulled && g.ammo > 0 && g.cooldown == 0.0 && g.reloading == 0.0 {
             self.fire(i);
         }
     }
 
     fn fire(&mut self, i: usize) {
-        let (from, dir, spread) = {
+        let (from, dir, spread, w) = {
             let f = &mut self.fighters[i];
-            f.gun.ammo -= 1;
-            f.gun.cooldown = FIRE_INTERVAL;
-            f.since_shot = 0.0;
+            let w = WEAPONS[f.weapon];
+            let aiming = f.aiming;
             let moving = (f.body.speed() / crate::SPRINT_SPEED).min(1.0) + if f.body.on_ground { 0.0 } else { 1.0 };
             // Bots are less steady than people: extra spread, more for weaker ones.
             let shaky = f.brain.as_ref().map_or(0.0, |b| 0.035 - 0.025 * b.skill);
-            let spread = SPREAD + f.gun.bloom + MOVE_SPREAD * moving + shaky;
-            f.gun.bloom = (f.gun.bloom + BLOOM).min(BLOOM_MAX);
-            (f.eye(), f.body.look_dir(), spread)
-        };
-        let dir = jitter(dir, spread * self.rng.f().sqrt(), self.rng.f() * std::f32::consts::TAU);
-        let wall = self.world.raycast(from, dir, RANGE).unwrap_or(RANGE);
-        let mut best = (wall, None);
-        for (j, o) in self.fighters.iter().enumerate() {
-            if j == i || !o.alive || o.team == self.fighters[i].team {
-                continue;
+            let g = &mut f.guns[f.weapon];
+            g.ammo -= 1;
+            g.cooldown = w.interval;
+            let mut spread = w.spread + g.bloom + MOVE_SPREAD * moving;
+            if aiming {
+                spread *= w.aimed;
             }
-            if let Some(t) = o.hitbox().ray(from, dir) {
-                if t < best.0 {
-                    best = (t, Some(j));
+            spread += shaky;
+            g.bloom = (g.bloom + w.bloom).min(w.bloom_max);
+            f.since_shot = 0.0;
+            (f.eye(), f.body.look_dir(), spread, w)
+        };
+        // Per victim: total damage, and whether any of it was to the head.
+        let mut dealt: Vec<(usize, f32, bool)> = vec![];
+        for _ in 0..w.pellets {
+            let dir = jitter(dir, spread * self.rng.f().sqrt(), self.rng.f() * std::f32::consts::TAU);
+            let wall = self.world.raycast(from, dir, w.range).unwrap_or(w.range);
+            let mut best = (wall, None);
+            for (j, o) in self.fighters.iter().enumerate() {
+                if j == i || !o.alive || o.team == self.fighters[i].team {
+                    continue;
+                }
+                if let Some(t) = o.hitbox().ray(from, dir) {
+                    if t < best.0 {
+                        best = (t, Some(j));
+                    }
+                }
+            }
+            let to = from + dir * best.0;
+            self.events.push(Event::Shot { by: i, from, to, hit: best.1 });
+            if let Some(v) = best.1 {
+                let top = self.fighters[v].body.pos.z + self.fighters[v].body.height;
+                let head = to.z > top - HEAD;
+                let (near, far, least) = w.falloff;
+                let k = ((best.0 - near) / (far - near)).clamp(0.0, 1.0);
+                let amount = w.damage * (1.0 - k * (1.0 - least)) * if head { w.headshot } else { 1.0 };
+                match dealt.iter_mut().find(|d| d.0 == v) {
+                    Some(d) => {
+                        d.1 += amount;
+                        d.2 |= head;
+                    }
+                    None => dealt.push((v, amount, head)),
                 }
             }
         }
-        let to = from + dir * best.0;
-        self.events.push(Event::Shot { by: i, from, to, hit: best.1 });
-        if let Some(v) = best.1 {
-            let top = self.fighters[v].body.pos.z + self.fighters[v].body.height;
-            let head = to.z > top - HEAD;
-            self.damage(i, v, DAMAGE * if head { HEADSHOT } else { 1.0 }, head);
+        for (v, amount, head) in dealt {
+            self.damage(i, v, amount, head);
         }
     }
 
@@ -356,12 +583,18 @@ impl Match {
             v.dead_for = 0.0;
             let team = self.fighters[by].team;
             self.fighters[by].kills += 1;
-            self.score[team] += 1;
+            if team < 2 {
+                self.score[team] += 1;
+            }
             self.events.push(Event::Kill { by, victim, head });
-            if self.score[team] >= SCORE_TO_WIN && self.over_in.is_none() {
+            let winner = match self.mode {
+                Mode::Team => team,
+                Mode::FreeForAll => by,
+            };
+            if self.lead() >= self.mode.target() && self.over_in.is_none() {
                 self.over_in = Some(BETWEEN_MATCHES);
-                self.winner = Some(team);
-                self.events.push(Event::MatchOver { winner: team });
+                self.winner = Some(winner);
+                self.events.push(Event::MatchOver { winner });
             }
         }
     }
@@ -377,8 +610,8 @@ impl Match {
     fn pick_goal(&mut self, i: usize) {
         let (a, team) = (self.arena, self.fighters[i].team);
         // Push towards the far half of the street, roaming across it.
-        let ahead = 0.35 + 0.6 * self.rng.f();
-        let x = if team == 0 { a.min.x + (a.max.x - a.min.x) * ahead } else { a.max.x - (a.max.x - a.min.x) * ahead };
+        let ahead = if self.mode == Mode::FreeForAll { self.rng.f() } else { 0.35 + 0.6 * self.rng.f() };
+        let x = if team != 1 { a.min.x + (a.max.x - a.min.x) * ahead } else { a.max.x - (a.max.x - a.min.x) * ahead };
         let y = a.min.y + 1.0 + (a.max.y - a.min.y - 2.0) * self.rng.f();
         if let Some(b) = &mut self.fighters[i].brain {
             b.goal = Vec3::new(x, y, 0.0);
@@ -447,10 +680,12 @@ impl Match {
                 b.strafe_left = 0.5 + r2;
             }
             c.input.right = b.strafe;
+            c.aim = true;
             c.input.forward = if to.length() > 25.0 { 0.6 } else { 0.0 };
             if b.react <= 0.0 && aimed {
                 if b.burst > 0.0 {
-                    c.fire = true;
+                    // Semi-automatic guns need the trigger let go between shots.
+                    c.fire = WEAPONS[me.weapon].auto || !me.trigger_was;
                 } else if b.pause <= 0.0 {
                     b.burst = 0.25 + 0.35 * r1;
                     b.pause = b.burst + 0.45 + 0.6 * r2;
@@ -477,7 +712,7 @@ impl Match {
                     self.pick_goal(i);
                 }
             }
-            c.reload = me.gun.ammo < MAG / 2;
+            c.reload = me.gun().ammo < WEAPONS[me.weapon].mag / 2;
         }
         c.input.yaw = yaw;
         c.input.pitch = pitch;
@@ -550,7 +785,7 @@ mod tests {
     #[test]
     fn a_held_trigger_empties_the_magazine_then_reloads() {
         let (w, s, a) = arena();
-        let mut m = Match::new(w, s, a, 1);
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 1);
         // Keep the bots out of it: everyone else far away and dead for the test.
         for f in m.fighters.iter_mut().skip(1) {
             f.alive = false;
@@ -560,25 +795,26 @@ mod tests {
         let mut shots = 0;
         let mut reloads = 0;
         for _ in 0..(60 * 9) {
-            m.step(&fire, 1.0 / 60.0);
+            m.controls[0] = fire;
+            m.step(1.0 / 60.0);
             shots += m.events.iter().filter(|e| matches!(e, Event::Shot { .. })).count();
             reloads += m.events.iter().filter(|e| matches!(e, Event::Reload { .. })).count();
         }
         // A magazine lasts 3 s and a reload 1.8 s: two magazines and two reloads in 9 s.
-        assert!(shots >= 2 * MAG as usize, "{shots} shots");
+        assert!(shots >= 2 * WEAPONS[RIFLE].mag as usize, "{shots} shots");
         assert!(reloads >= 2, "{reloads} reloads");
     }
 
     #[test]
     fn shots_kill_and_score_and_headshots_hit_harder() {
         let (w, s, a) = arena();
-        let mut m = Match::new(w, s, a, 2);
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 2);
         for f in m.fighters.iter_mut().skip(1) {
             f.alive = false;
             f.respawn_in = 1e9;
         }
         // One enemy standing still 10 m ahead.
-        let e = 5;
+        let e = 1;
         m.fighters[e].alive = true;
         m.fighters[e].brain = None;
         m.fighters[e].body = Player::new(Vec3::new(13.0, 0.0, 0.0), 0.0);
@@ -588,7 +824,8 @@ mod tests {
         let fire = Controls { fire: true, ..Default::default() };
         let mut head = false;
         for _ in 0..120 {
-            m.step(&fire, 1.0 / 60.0);
+            m.controls[0] = fire;
+            m.step(1.0 / 60.0);
             for ev in &m.events {
                 if let Event::Kill { by: 0, victim, head: h } = ev {
                     assert_eq!(*victim, e);
@@ -609,28 +846,107 @@ mod tests {
     fn walls_stop_bullets_and_sight() {
         let (mut w, s, a) = arena();
         w.boxes.push(Aabb::new(Vec3::new(8.0, -5.0, 0.0), Vec3::new(9.0, 5.0, 3.0)));
-        let mut m = Match::new(w, s, a, 3);
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 3);
         m.fighters[0].body = Player::new(Vec3::new(3.0, 0.0, 0.0), 0.0);
-        m.fighters[5].body = Player::new(Vec3::new(13.0, 0.0, 0.0), 0.0);
-        assert!(!m.can_see(0, 5));
-        m.fighters[5].body.pos.y = 12.0;
-        assert!(m.can_see(0, 5));
+        m.fighters[1].body = Player::new(Vec3::new(13.0, 0.0, 0.0), 0.0);
+        assert!(!m.can_see(0, 1));
+        m.fighters[1].body.pos.y = 12.0;
+        assert!(m.can_see(0, 1));
     }
 
     #[test]
     fn bots_fight_a_match_to_the_end() {
         let (w, s, a) = arena();
-        let mut m = Match::new(w, s, a, 4);
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 4);
         // The human idles at spawn; the bots must still finish a match within ten minutes.
         let mut over = false;
         for _ in 0..(60 * 600) {
-            m.step(&Controls::default(), 1.0 / 60.0);
+            m.step(1.0 / 60.0);
             if m.events.iter().any(|e| matches!(e, Event::MatchOver { .. })) {
                 over = true;
                 break;
             }
         }
         assert!(over, "score {:?} after 10 minutes", m.score);
-        assert!(m.score.contains(&SCORE_TO_WIN));
+        assert!(m.score.contains(&Mode::Team.target()));
+    }
+
+    #[test]
+    fn semi_automatic_guns_fire_once_a_pull() {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 5);
+        for f in m.fighters.iter_mut().skip(1) {
+            f.alive = false;
+            f.respawn_in = 1e9;
+        }
+        m.controls[0] = Controls { switch: 5, ..Default::default() };
+        m.step(1.0 / 60.0);
+        assert_eq!(m.fighters[0].weapon, SIDEARM);
+        m.controls[0] = Controls::default();
+        for _ in 0..30 {
+            m.step(1.0 / 60.0);
+        }
+        let mut shots = 0;
+        for k in 0..120 {
+            m.controls[0] = Controls { fire: true, ..Default::default() };
+            m.step(1.0 / 60.0);
+            shots += m.events.iter().filter(|e| matches!(e, Event::Shot { .. })).count();
+            let _ = k;
+        }
+        assert_eq!(shots, 1, "held trigger, one shot");
+        m.controls[0] = Controls::default();
+        m.step(1.0 / 60.0);
+        m.controls[0] = Controls { fire: true, ..Default::default() };
+        m.step(1.0 / 60.0);
+        assert!(m.events.iter().any(|e| matches!(e, Event::Shot { .. })), "pulled again, fires again");
+    }
+
+    #[test]
+    fn a_scattergun_blast_is_eight_pellets_and_kills_up_close() {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 6);
+        for f in m.fighters.iter_mut().skip(1) {
+            f.alive = false;
+            f.respawn_in = 1e9;
+        }
+        let e = 1;
+        m.fighters[e].alive = true;
+        m.fighters[e].brain = None;
+        m.fighters[e].body = Player::new(Vec3::new(6.0, 0.0, 0.0), 0.0);
+        m.fighters[0].body = Player::new(Vec3::new(3.0, 0.0, 0.0), 0.0);
+        m.fighters[0].weapon = SCATTERGUN;
+        m.controls[0] = Controls { fire: true, ..Default::default() };
+        m.step(1.0 / 60.0);
+        assert_eq!(m.events.iter().filter(|e| matches!(e, Event::Shot { .. })).count(), 8);
+        assert!(!m.fighters[e].alive, "a point-blank blast kills");
+    }
+
+    #[test]
+    fn free_for_all_ends_when_someone_reaches_twenty() {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::FreeForAll, &["You".into(), "Friend".into()], 7);
+        assert_eq!(m.fighters.len(), 8);
+        assert_ne!(m.fighters[0].team, m.fighters[1].team);
+        let mut over = None;
+        for _ in 0..(60 * 900) {
+            m.step(1.0 / 60.0);
+            if let Some(Event::MatchOver { winner }) = m.events.iter().find(|e| matches!(e, Event::MatchOver { .. })) {
+                over = Some(*winner);
+                break;
+            }
+        }
+        let w = over.expect("someone wins within 15 minutes");
+        assert_eq!(m.fighters[w].kills, 20);
+    }
+
+    #[test]
+    fn people_join_and_leave_in_place_of_bots() {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 8);
+        let id = m.join("Friend").unwrap();
+        assert_eq!(m.fighters[id].team, 1, "the emptier team");
+        assert!(!m.fighters[id].is_bot());
+        m.leave(id);
+        assert!(m.fighters[id].is_bot());
     }
 }

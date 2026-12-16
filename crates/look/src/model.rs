@@ -267,6 +267,87 @@ impl Model {
         self.clips.iter().position(|c| c.name == name)
     }
 
+    /// Borrow `from`'s animation clips for this model, matching bones by name: both must use the same kind of
+    /// skeleton (Quaternius's humanoid rig, for example) and stand in the same rest pose. Each clip is sampled at
+    /// 30 frames a second and every matched bone made to turn in the world as the source bone does, which holds
+    /// even where the two rigs' bones point their local axes differently. The hips' movement is scaled by how
+    /// much taller or shorter this model's hips are. Bones this model lacks are skipped.
+    pub fn borrow_clips(&mut self, from: &Model) {
+        let src_rest = rot_globals(&from.rest, &from.parents);
+        let dst_rest = rot_globals(&self.rest, &self.parents);
+        // Target bone -> source bone, and the fixed turn between their frames at rest.
+        let map: Vec<Option<(usize, Quat)>> = (0..self.names.len())
+            .map(|i| {
+                let j = from.node(&self.names[i]).filter(|_| !self.names[i].is_empty())?;
+                Some((j, src_rest[j].inverse() * dst_rest[i]))
+            })
+            .collect();
+        let hips = |m: &Model| m.node("Hips").map(|i| rot_globals_len(m, i)).unwrap_or(1.0).max(1e-6);
+        let scale = hips(self) / hips(from);
+        let (src_hips, dst_hips) = (from.node("Hips"), self.node("Hips"));
+        for c in &from.clips {
+            let frames = ((c.duration * 30.0).ceil() as usize).max(1) + 1;
+            let times: Vec<f32> = (0..frames).map(|k| c.duration * k as f32 / (frames - 1) as f32).collect();
+            let mut rot: Vec<Vec<Quat>> = vec![Vec::with_capacity(frames); self.names.len()];
+            let mut hips_t = Vec::with_capacity(frames);
+            for &t in &times {
+                let local = from.local_at(c, t);
+                let src = rot_globals(&local, &from.parents);
+                // Globals of the target, parents first (nodes are not ordered, so resolve recursively).
+                let mut dst: Vec<Option<Quat>> = vec![None; self.names.len()];
+                fn get(i: usize, m: &Model, map: &[Option<(usize, Quat)>], src: &[Quat], dst: &mut Vec<Option<Quat>>) -> Quat {
+                    if let Some(q) = dst[i] {
+                        return q;
+                    }
+                    let parent = m.parents[i].map(|p| get(p, m, map, src, dst)).unwrap_or(Quat::IDENTITY);
+                    let q = match map[i] {
+                        Some((j, offset)) => src[j] * offset,
+                        None => parent * m.rest[i].r,
+                    };
+                    dst[i] = Some(q);
+                    q
+                }
+                for i in 0..self.names.len() {
+                    let g = get(i, self, &map, &src, &mut dst);
+                    let parent = self.parents[i].map(|p| dst[p].unwrap()).unwrap_or(Quat::IDENTITY);
+                    rot[i].push((parent.inverse() * g).normalize());
+                }
+                if let (Some(s), Some(_)) = (src_hips, dst_hips) {
+                    hips_t.push(local[s].t * scale);
+                }
+            }
+            let mut channels: Vec<Channel> = rot
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| map[*i].is_some())
+                .map(|(node, v)| Channel { node, times: times.clone(), track: Track::R(v) })
+                .collect();
+            if let Some(h) = dst_hips {
+                if !hips_t.is_empty() {
+                    channels.push(Channel { node: h, times: times.clone(), track: Track::T(hips_t) });
+                }
+            }
+            self.clips.retain(|k| k.name != c.name);
+            self.clips.push(Clip { name: c.name.clone(), duration: c.duration, channels });
+        }
+    }
+
+    /// Every node's local transform in `clip` at `time`.
+    fn local_at(&self, c: &Clip, time: f32) -> Vec<Trs> {
+        let mut local = self.rest.clone();
+        let t = if c.duration > 0.0 { time.rem_euclid(c.duration + 1e-6).min(c.duration) } else { 0.0 };
+        for ch in &c.channels {
+            let (i, f) = key(&ch.times, t);
+            let tr = &mut local[ch.node];
+            match &ch.track {
+                Track::T(v) => tr.t = lerp_at(v, i, f, |a, b, f| a.lerp(b, f)),
+                Track::R(v) => tr.r = lerp_at(v, i, f, |a, b, f| a.slerp(b, f)),
+                Track::S(v) => tr.s = lerp_at(v, i, f, |a, b, f| a.lerp(b, f)),
+            }
+        }
+        local
+    }
+
     /// A node (bone) by name, for [`Model::pose_with`].
     pub fn node(&self, name: &str) -> Option<usize> {
         self.names.iter().position(|n| n == name)
@@ -366,6 +447,25 @@ fn lerp_at<T: Copy>(v: &[T], i: usize, f: f32, mix: impl Fn(T, T, f32) -> T) -> 
         (Some(&a), None) => a,
         _ => v[0],
     }
+}
+
+/// Each node's rotation in the model's frame, ignoring translation and scale.
+fn rot_globals(local: &[Trs], parents: &[Option<usize>]) -> Vec<Quat> {
+    let mut out: Vec<Option<Quat>> = vec![None; local.len()];
+    fn get(i: usize, local: &[Trs], parents: &[Option<usize>], out: &mut Vec<Option<Quat>>) -> Quat {
+        if let Some(q) = out[i] {
+            return q;
+        }
+        let q = parents[i].map(|p| get(p, local, parents, out)).unwrap_or(Quat::IDENTITY) * local[i].r;
+        out[i] = Some(q);
+        q
+    }
+    (0..local.len()).map(|i| get(i, local, parents, &mut out)).collect()
+}
+
+/// How far a node sits from its parent at rest (for scaling hip movement).
+fn rot_globals_len(m: &Model, i: usize) -> f32 {
+    m.rest[i].t.length()
 }
 
 fn globals(local: &[Trs], parents: &[Option<usize>]) -> Vec<Mat4> {

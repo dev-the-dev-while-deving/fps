@@ -7,7 +7,7 @@ Every model in `assets/models/` is by [Quaternius](https://quaternius.com) and r
 | --- | --- | --- |
 | `operative.glb` (the kit's "Cyberpunk Character") | Cyberpunk Game Kit | https://quaternius.com/packs/cyberpunkgamekit.html |
 | `AC.glb`, `AC_Stacked.glb`, `Fence.glb`, `Light_Street_1.glb`, `Pipe_1.glb`, `Lootbox.glb`, `Door.glb` | Cyberpunk Game Kit | https://quaternius.com/packs/cyberpunkgamekit.html |
-| `AR_1.glb`, `SMG_1.glb`, `Sniper_1.glb`, `Pistol_1.glb` | Sci-Fi Modular Gun Pack | https://quaternius.com/packs/scifimodularguns.html |
+| `AR_1.glb`, `SMG_1.glb`, `Sniper_1.glb`, `Pistol_1.glb`, `Grenade_1.glb` (the Scattergun) | Sci-Fi Modular Gun Pack | https://quaternius.com/packs/scifimodularguns.html |
 
 The files were taken from the mirror at https://github.com/trebeljahr/quaternius-showcase, whose `LICENSES.md`
 records every Quaternius pack there as CC0-1.0. They are unmodified; the game recolours the operative's trim

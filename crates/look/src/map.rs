@@ -1,6 +1,7 @@
 //! Neon Avenue: a stretch of apex-garage's night city turned into an arena, with cover made from boxes and
 //! Cyberpunk Game Kit props, mirrored so both teams get the same map.
 
+use afterglow_game::combat::Arena;
 use afterglow_game::{Aabb, World};
 use apex_render::{city, DrawItem, MeshId, StreetLamp};
 use glam::{Mat4, Quat, Vec3};
@@ -28,6 +29,25 @@ pub struct Map {
     pub world: World,
     /// Spawn points of the two teams: position and facing.
     pub spawns: [Vec<(Vec3, f32)>; 2],
+    /// Where bots roam and free-for-all spawns are picked.
+    pub arena: Arena,
+}
+
+/// The maps: (id used by rooms and links, name shown).
+pub const MAPS: [(&str, &str); 5] = [
+    ("neon", "Neon Avenue"),
+    ("freight", "Freight Yard"),
+    ("plaza", "Plaza"),
+    ("underpass", "Underpass"),
+    ("rooftops", "Rooftops"),
+];
+
+/// Build the map with id `name` (see [`MAPS`]); an unknown id gives Neon Avenue. `boxes` is the renderer's
+/// unit box mesh.
+pub fn build(name: &str, boxes: MeshId) -> Map {
+    match name {
+        _ => neon_avenue(boxes),
+    }
 }
 
 fn bx(m: MeshId, at: Vec3, size: Vec3, yaw: f32, color: [f32; 4]) -> DrawItem {
@@ -179,5 +199,9 @@ pub fn neon_avenue(boxes: MeshId) -> Map {
         props,
         world: World { boxes: solids },
         spawns: [spawn(3.0, 0.0), spawn(LENGTH - 3.0, std::f32::consts::PI)],
+        arena: Arena {
+            min: Vec3::new(4.0, -HALF_WIDTH + 1.0, 0.0),
+            max: Vec3::new(LENGTH - 4.0, HALF_WIDTH - 1.0, 0.0),
+        },
     }
 }

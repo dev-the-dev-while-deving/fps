@@ -5,6 +5,7 @@
 //! run in the browser (to predict) and on the server (to decide).
 
 pub mod combat;
+pub mod net;
 
 use glam::Vec3;
 
@@ -37,7 +38,7 @@ pub struct World {
 }
 
 /// What the player asks for in one step.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Input {
     /// -1 back to 1 forward.
     pub forward: f32,
