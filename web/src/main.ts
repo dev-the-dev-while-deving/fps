@@ -1,6 +1,7 @@
 // The page: starts the WebAssembly game on the canvas, runs the menus and rooms, captures the mouse and keys, and
 // runs the frame loop.
 import init, { Game } from "./pkg/afterglow_web.js";
+import * as audio from "./audio";
 import { cleanCode, GuestRoom, HostRoom, MAX_PLAYERS, type Member, type Msg } from "./room";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -16,6 +17,8 @@ const board = $("#board");
 const banner = $("#banner");
 const scope = $("#scope");
 const crosshair = $("#crosshair");
+const optic = $("#optic");
+const damage = $("#damage");
 const radar = $<HTMLCanvasElement>("#radar");
 const notice = $("#notice");
 const buyMenu = $("#buy");
@@ -437,7 +440,11 @@ function takeBanners(game: Game) {
     } else if (kind === "fight") {
       buyOpen = false;
       say("FIGHT", 1500);
-    } else if (kind === "round") say(a === "won" ? "ROUND WON" : a === "lost" ? "ROUND LOST" : "ROUND DRAWN", 3000);
+      audio.sting("fight");
+    } else if (kind === "round") {
+      say(a === "won" ? "ROUND WON" : a === "lost" ? "ROUND LOST" : "ROUND DRAWN", 3000);
+      if (a !== "draw") audio.sting(a === "won" ? "won" : "lost");
+    }
     else if (kind === "streak") {
       const drone = b === "3";
       if (d === "1") say(drone ? "RECON DRONE UP\nEvery enemy is on your radar" : "SUN-STRIKE READY\nAim at the ground and press F", 3500);
@@ -487,9 +494,20 @@ function drawHud(game: Game) {
   $("#ammo").classList.toggle("empty", ammo === 0);
   $("#ammo .reload").style.width = reload > 0 ? `${reload * 100}%` : "0";
   $("#ammo .slots").innerHTML = slots.map((w, i) => `<span${w === weapon ? ' class="on"' : ""} title="${esc(weapons[w] ?? "")}">${i + 1}</span>`).join("");
-  const scoped = zoom > 2;
+  // Sights: the scope over the view once zoomed in far enough, a red dot or holographic ring in the middle of
+  // the sight, and no crosshair while aiming down the sights.
+  const [aimT, sight, hurtFrom] = Array.from(game.feel());
+  const scoped = zoom > 1.8 && aimT > 0.6;
   scope.hidden = !scoped;
-  crosshair.hidden = scoped;
+  scope.classList.toggle("dmr", sight === 3);
+  scope.style.opacity = String(Math.min(1, (aimT - 0.6) / 0.25));
+  optic.hidden = !(aimT > 0.8 && (sight === 1 || sight === 2));
+  optic.className = sight === 2 ? "holo" : "dot";
+  crosshair.hidden = scoped || aimT > 0.45;
+  crosshair.style.opacity = String(Math.max(0, 1 - aimT * 2));
+  // Which way the last hit came from: an arc around the middle, pointing at the shooter.
+  damage.style.opacity = String(Math.max(0, 1 - sinceHurt / 1.6));
+  damage.style.transform = `translate(-50%, -50%) rotate(${(-hurtFrom * 180) / Math.PI}deg)`;
   hitmark.style.opacity = String(Math.max(0, 1 - sinceHit / 0.18));
   hitmark.classList.toggle("head", head > 0);
   hitmark.classList.toggle("kill", sinceKill < 0.3);
@@ -593,6 +611,28 @@ async function start() {
     localStorage.setItem("afterglow-sens", String(sensitivity));
     showSens();
   });
+  const volInput = $<HTMLInputElement>("#vol");
+  const showVol = () => ($("#vol-val").textContent = `${Math.round(audio.getVolume() * 100)}%`);
+  volInput.value = String(audio.getVolume());
+  showVol();
+  volInput.addEventListener("input", () => {
+    audio.setVolume(Number(volInput.value));
+    showVol();
+  });
+  // Sound starts with the first click or key; the menus tick and click.
+  const wake = () => audio.wake();
+  addEventListener("pointerdown", wake, { capture: true });
+  addEventListener("keydown", wake, { capture: true });
+  let lastHover: Element | null = null;
+  menu.addEventListener("pointerover", (e) => {
+    const b = (e.target as HTMLElement).closest("button, .pick, [data-invite]");
+    if (b && b !== lastHover) audio.ui("hover");
+    lastHover = b;
+  });
+  menu.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest("button, .pick, [data-invite]");
+    if (b) audio.ui(b.classList.contains("go") ? "start" : "click");
+  });
   $("#settings-open").addEventListener("click", () => (settings.hidden = !settings.hidden));
   $("#settings-close").addEventListener("click", () => (settings.hidden = true));
   game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true); counted = false;
@@ -630,6 +670,10 @@ async function start() {
     started: () => started,
     trigger: (on: boolean) => {
       firing = on;
+    },
+    turn: (right: number, up: number) => {
+      turnRight += right;
+      turnUp += up;
     },
     aim: (on: boolean) => {
       aiming = on;
@@ -751,6 +795,9 @@ async function start() {
     callStrike = false;
     const [w, h] = size();
     game.frame(w, h, dt);
+    const [lx, ly, lz, lyaw, lpitch] = Array.from(game.listener());
+    audio.listen(lx, ly, lz, lyaw, lpitch);
+    audio.play(game.take_sounds());
     if (guest && started) guest.send({ t: "c", c: game.controls_json() });
     const hudNow = game.hud();
     zoom = hudNow[18] || 1;

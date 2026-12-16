@@ -462,6 +462,17 @@ impl Model {
         local
     }
 
+    /// The node a node hangs from, and how many nodes there are.
+    pub fn parent(&self, i: usize) -> Option<usize> {
+        self.parents.get(i).copied().flatten()
+    }
+    pub fn node_count(&self) -> usize {
+        self.names.len()
+    }
+    pub fn node_name(&self, i: usize) -> &str {
+        self.names.get(i).map_or("", |s| s.as_str())
+    }
+
     /// A node (bone) by name, for [`Model::pose_with`].
     pub fn node(&self, name: &str) -> Option<usize> {
         self.names.iter().position(|n| n == name)

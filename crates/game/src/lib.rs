@@ -65,9 +65,12 @@ pub const GRAVITY: f32 = 19.0;
 pub const JUMP_SPEED: f32 = 6.4;
 /// Highest ledge walked up without jumping (kerbs, steps).
 pub const STEP: f32 = 0.45;
-const GROUND_ACCEL: f32 = 12.0;
-const AIR_ACCEL: f32 = 2.0;
-const FRICTION: f32 = 8.0;
+const GROUND_ACCEL: f32 = 14.0;
+const AIR_ACCEL: f32 = 3.0;
+const FRICTION: f32 = 9.0;
+/// Seconds after running off an edge that a jump still works, and before landing that a jump press is kept.
+pub const COYOTE_TIME: f32 = 0.12;
+pub const JUMP_BUFFER: f32 = 0.12;
 const MAX_PITCH: f32 = 1.5;
 /// Sliding: entered by crouching at a sprint, at least this fast, for this long, with this little friction.
 pub const SLIDE_SPEED: f32 = 11.0;
@@ -107,6 +110,9 @@ pub struct Moves {
     pub wall_left: f32,
     crouch_was: bool,
     jump_was: bool,
+    /// Seconds since last on the ground (0 on it), and seconds left on a buffered jump press.
+    air: f32,
+    jump_buf: f32,
 }
 
 impl Player {
@@ -183,6 +189,8 @@ impl Player {
         let jump_pressed = input.jump && !self.moves.jump_was;
         self.moves.crouch_was = input.crouch;
         self.moves.jump_was = input.jump;
+        self.moves.air = if self.on_ground { 0.0 } else { self.moves.air + dt };
+        self.moves.jump_buf = if jump_pressed { JUMP_BUFFER } else { (self.moves.jump_buf - dt).max(0.0) };
 
         // Mantle: climbing onto a ledge, straight up then over.
         if let Some(top) = self.moves.mantle {
@@ -278,10 +286,15 @@ impl Player {
         self.vel.x = flat.x;
         self.vel.y = flat.y;
 
-        if self.on_ground && input.jump && (!crouched || sliding) {
+        // A jump: held on the ground, pressed a moment before landing, or a moment after running off an edge.
+        let grounded = self.on_ground || (self.moves.air < COYOTE_TIME && self.vel.z <= 0.0);
+        let wants = (self.on_ground && input.jump) || self.moves.jump_buf > 0.0;
+        if grounded && wants && (!crouched || sliding) && self.moves.wall.is_none() {
             // Jumping out of a slide keeps its speed.
             self.vel.z = JUMP_SPEED;
             self.on_ground = false;
+            self.moves.air = COYOTE_TIME;
+            self.moves.jump_buf = 0.0;
             self.moves.slide = self.moves.slide.min(0.0);
         }
         self.vel.z -= GRAVITY * dt * if self.moves.wall.is_some() { WALL_GRAVITY } else { 1.0 };
@@ -408,6 +421,42 @@ mod tests {
 
     fn walk(yaw: f32) -> Input {
         Input { forward: 1.0, yaw, ..Default::default() }
+    }
+
+    #[test]
+    fn a_jump_just_after_running_off_an_edge_still_works() {
+        let w = World { boxes: vec![Aabb::new(Vec3::new(-5.0, -5.0, 0.0), Vec3::new(0.0, 5.0, 2.0))] };
+        let mut p = Player::new(Vec3::new(-0.5, 0.0, 2.0), 0.0);
+        run(&mut p, &w, Input::default(), 0.2);
+        assert!(p.on_ground);
+        // Walk off the edge, then press jump a few frames later.
+        let mut steps = 0;
+        while p.on_ground || p.pos.x - RADIUS < 0.0 {
+            p.step(&w, &walk(0.0), DT);
+            steps += 1;
+            assert!(steps < 200);
+        }
+        for _ in 0..4 {
+            p.step(&w, &walk(0.0), DT);
+        }
+        p.step(&w, &Input { jump: true, ..walk(0.0) }, DT);
+        assert!(p.vel.z > JUMP_SPEED * 0.8, "coyote jump, vz {}", p.vel.z);
+    }
+
+    #[test]
+    fn a_jump_pressed_just_before_landing_happens_on_landing() {
+        let mut p = Player::new(Vec3::new(0.0, 0.0, 0.3), 0.0);
+        // Fall until just above the ground, tap jump, let go.
+        while p.pos.z > 0.08 {
+            p.step(&World::default(), &Input::default(), DT);
+        }
+        p.step(&World::default(), &Input { jump: true, ..Default::default() }, DT);
+        let mut jumped = false;
+        for _ in 0..8 {
+            p.step(&World::default(), &Input::default(), DT);
+            jumped |= p.vel.z > JUMP_SPEED * 0.8;
+        }
+        assert!(jumped, "buffered jump");
     }
 
     #[test]

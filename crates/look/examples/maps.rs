@@ -24,7 +24,7 @@ fn main() {
         let a = look.map.arena;
         let mid = (a.min + a.max) * 0.5;
         let mut scene = look.scene(&View { no_gun: true, ..v }, atmo);
-        scene.camera = Camera { eye: mid + Vec3::new(-a.max.x * 0.55, -45.0, 45.0), target: mid, near: 0.5, far: 900.0, fov_scale: 1.0 };
+        scene.camera = Camera { eye: mid + Vec3::new(-a.max.x * 0.55, -45.0, 45.0), target: mid, near: 0.5, far: 900.0, fov_scale: 1.0, roll: 0.0 };
         gpu.render(960, 540, &scene, &style);
         let (px, _) = gpu.render(960, 540, &scene, &style);
         image::save_buffer(out.join(format!("{id}-above.png")), &px, 960, 540, image::ExtendedColorType::Rgba8).unwrap();

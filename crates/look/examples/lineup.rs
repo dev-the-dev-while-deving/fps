@@ -27,7 +27,7 @@ fn main() {
             let yaw: f32 = std::env::var("YAW").ok().and_then(|v| v.parse().ok()).unwrap_or(std::f32::consts::PI - 0.35);
             r.items(Vec3::new(20.0, y, 0.0), yaw, r.model.clip(clip), time, false, None, &mut scene.items);
         }
-        scene.camera = Camera { eye: Vec3::new(14.5, 0.0, 1.5), target: Vec3::new(20.0, 0.0, 1.0), near: 0.1, far: 700.0, fov_scale: 0.42 + 0.06 * n };
+        scene.camera = Camera { eye: Vec3::new(14.5, 0.0, 1.5), target: Vec3::new(20.0, 0.0, 1.0), near: 0.1, far: 700.0, fov_scale: 0.42 + 0.06 * n, roll: 0.0 };
         gpu.render(1280, 720, &scene, &style);
         let (px, _) = gpu.render(1280, 720, &scene, &style);
         image::save_buffer(out.replace(".png", &format!("-{tag}.png")), &px, 1280, 720, image::ExtendedColorType::Rgba8).unwrap();

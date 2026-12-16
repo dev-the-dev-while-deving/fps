@@ -24,6 +24,8 @@ pub struct Camera {
     pub far: f32,
     /// The look's field of view is multiplied by this (camera effects widen it with speed).
     pub fov_scale: f32,
+    /// Roll about the view direction, radians (positive leans the picture clockwise): a first-person tilt.
+    pub roll: f32,
 }
 
 impl Default for Camera {
@@ -34,6 +36,7 @@ impl Default for Camera {
             near: 0.3,
             far: 800.0,
             fov_scale: 1.0,
+            roll: 0.0,
         }
     }
 }
@@ -50,7 +53,12 @@ impl Camera {
     }
 
     pub fn view(&self) -> Mat4 {
-        Mat4::look_at_rh(self.eye, self.target, Vec3::Z)
+        if self.roll == 0.0 {
+            return Mat4::look_at_rh(self.eye, self.target, Vec3::Z);
+        }
+        let f = (self.target - self.eye).normalize_or(Vec3::X);
+        let up = glam::Quat::from_axis_angle(f, self.roll) * Vec3::Z;
+        Mat4::look_at_rh(self.eye, self.target, up)
     }
 
     pub fn view_proj(&self, aspect: f32, fov_deg: f32) -> Mat4 {

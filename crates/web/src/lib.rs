@@ -11,7 +11,8 @@
 use afterglow_game::combat::{is_pistol, recoil, Controls, Event, Match, Mode, Phase, PRICES, WEAPONS};
 use afterglow_game::net::Snapshot;
 use afterglow_game::Input;
-use afterglow_look::{map, Effect, Figure, Look, View, BLAST_LIFE, FLASH_LIFE, IMPACT_LIFE, TRACER_LIFE};
+use afterglow_look::physics::{Physics, CHEST, HEAD};
+use afterglow_look::{map, Effect, Figure, Look, View, BLAST_LIFE, FLASH_LIFE, IMPACT_LIFE, MARK_LIFE, SHELL_LIFE, STRIKE_RING, TRACER_LIFE};
 use apex_render::StyleDials;
 #[cfg(target_arch = "wasm32")]
 use apex_render::Renderer;
@@ -22,6 +23,46 @@ use wasm_bindgen::prelude::*;
 const TICK: f32 = 1.0 / 60.0;
 /// The share of a gun's recoil pattern that moves the view itself (the shots go the rest of the way).
 const VIEW_KICK: f32 = 0.4;
+/// Most bullet marks kept at once.
+const MARKS: usize = 80;
+/// The sights on each gun: 0 iron sights, 1 red dot, 2 holographic ring, 3 a marksman's scope, 4 a sniper's.
+pub const OPTICS: [u8; 8] = [1, 2, 0, 4, 0, 2, 3, 0];
+
+/// How the camera and gun feel, smoothed frame to frame. None of it changes the match.
+#[derive(Default)]
+struct Feel {
+    /// The eye's height, eased (crouching, stepping up), and the dip after a landing (m) and how fast it moves.
+    eye_z: Option<f32>,
+    dip: f32,
+    dip_vel: f32,
+    /// Fastest fall since leaving the ground, m/s.
+    fall: f32,
+    was_ground: bool,
+    roll: f32,
+    fov: f32,
+    /// How far into aiming down the sights, 0 to 1.
+    aim: f32,
+    /// The gun trailing the view (yaw, pitch), and the view last frame.
+    lag: (f32, f32),
+    last_look: Option<(f32, f32)>,
+    /// A kick of the camera alone (radians up) that settles, and shake (0 to 1, felt squared).
+    punch: f32,
+    shake: f32,
+    /// View climb from recoil still to win back once the spray stops.
+    owed: f32,
+    /// Metres walked since the last footstep: ours, and everyone's.
+    step: f32,
+    steps: Vec<f32>,
+    /// Who hurt us last.
+    hurt_by: Option<usize>,
+    hurt_at: Vec3,
+    weapon: usize,
+    reloading: bool,
+    last_empty: f32,
+    /// The sniper's sway applied so far (yaw, pitch), so each frame adds only the change.
+    sway: (f32, f32),
+}
+
 /// Most events kept for the next snapshot (a host with nobody to send to still collects them).
 const OUTBOX: usize = 256;
 
@@ -78,6 +119,12 @@ pub struct Game {
     time: f32,
     stride: f32,
     backend: String,
+    phys: Physics,
+    feel: Feel,
+    /// Sounds since the page last read them (see [`Game::take_sounds`]).
+    sounds: Vec<String>,
+    /// How each fallen fighter stood when they fell, for their ragdoll.
+    fallen: Vec<Option<Figure>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -241,6 +288,9 @@ impl Game {
         self.outbox.clear();
         self.effects.clear();
         self.feed.clear();
+        self.phys = Physics::new(&self.look.map.world.boxes);
+        self.feel = Feel::default();
+        self.fallen = vec![None; self.game.fighters.len()];
         let b = &self.game.fighters[self.me].body;
         self.input = Input { yaw: b.yaw, ..Default::default() };
         self.was_alive = true;
@@ -276,6 +326,35 @@ impl Game {
         self.input.crouch = crouch;
         self.input.yaw -= turn_right;
         self.input.pitch = (self.input.pitch + turn_up).clamp(-1.5, 1.5);
+        // Pulling down against the recoil wins it back already.
+        if turn_up < 0.0 {
+            self.feel.owed = (self.feel.owed + turn_up).max(0.0);
+        }
+    }
+
+    /// Sounds since the last call, one a line: "kind|..." (see the page's audio for the kinds).
+    pub fn take_sounds(&mut self) -> String {
+        let s = self.sounds.join("\n");
+        self.sounds.clear();
+        s
+    }
+
+    /// Where we hear from: [x, y, z, yaw, pitch].
+    pub fn listener(&self) -> Vec<f32> {
+        let p = &self.game.fighters[self.me].body;
+        let e = p.eye();
+        vec![e.x, e.y, e.z, p.yaw, p.pitch]
+    }
+
+    /// Feel for the page: [how far into aiming 0..1, the sights (see [`OPTICS`]), where the last hit on us
+    /// came from (radians from straight ahead, left positive), screen shake 0..1].
+    pub fn feel(&self) -> Vec<f32> {
+        let me = &self.game.fighters[self.me];
+        let p = &me.body;
+        let from = self.feel.hurt_by.and_then(|i| self.game.fighters.get(i)).map_or(self.feel.hurt_at, |f| f.body.pos);
+        let d = from - p.pos;
+        let angle = wrap(d.y.atan2(d.x) - p.yaw);
+        vec![self.feel.aim, OPTICS[me.weapon.min(7)] as f32, angle, self.feel.shake]
     }
 
     /// Our controls as JSON, for a guest to send to the host.
@@ -388,7 +467,7 @@ impl Game {
             self.game.over_in.unwrap_or(0.0),
             me.body.speed(),
             me.weapon as f32,
-            if self.aiming() { w.zoom } else { 1.0 },
+            self.zoom(),
             match self.game.mode {
                 Mode::Team => 0.0,
                 Mode::FreeForAll => 1.0,
@@ -512,6 +591,10 @@ impl Game {
             time: 0.0,
             stride: 0.0,
             backend,
+            phys: Physics::new(&[]),
+            feel: Feel::default(),
+            sounds: vec![],
+            fallen: vec![],
         };
         g.start("neon", "tdm", "You", now_ms(), 0, true);
         g
@@ -543,7 +626,12 @@ impl Game {
         self.carry += dt;
         for e in &mut self.effects {
             match e {
-                Effect::Tracer { age, .. } | Effect::Impact { age, .. } | Effect::Flash { age, .. } | Effect::Blast { age, .. } => *age += dt,
+                Effect::Tracer { age, .. }
+                | Effect::Impact { age, .. }
+                | Effect::Flash { age, .. }
+                | Effect::Blast { age, .. }
+                | Effect::Shell { age, .. }
+                | Effect::Mark { age, .. } => *age += dt,
             }
         }
         self.effects.retain(|e| match *e {
@@ -551,6 +639,8 @@ impl Game {
             Effect::Impact { age, .. } => age < IMPACT_LIFE,
             Effect::Flash { age, .. } => age < FLASH_LIFE,
             Effect::Blast { age, .. } => age < BLAST_LIFE,
+            Effect::Shell { age, .. } => age < SHELL_LIFE,
+            Effect::Mark { age, .. } => age < MARK_LIFE,
         });
         self.since_hit += dt;
         self.since_kill += dt;
@@ -621,13 +711,248 @@ impl Game {
                 self.was_alive = me.alive;
             }
         }
+        self.feel_step(dt);
+    }
+
+    /// The zoom as the camera has it: eased in and out with aiming.
+    fn zoom(&self) -> f32 {
+        let w = &WEAPONS[self.game.fighters[self.me].weapon];
+        1.0 + (w.zoom - 1.0) * self.feel.aim * self.feel.aim * (3.0 - 2.0 * self.feel.aim)
+    }
+
+    /// What is under fighter `i`'s feet, for their footsteps: "street", "metal" or "concrete".
+    fn surface(&self, i: usize) -> &'static str {
+        let p = self.game.fighters[i].body.pos;
+        if p.z < 0.05 {
+            "street"
+        } else if matches!(self.map.as_str(), "freight" | "rooftops") {
+            "metal"
+        } else {
+            "concrete"
+        }
+    }
+
+    fn sound(&mut self, s: String) {
+        if self.sounds.len() < 64 {
+            self.sounds.push(s);
+        }
+    }
+
+    /// Camera feel, footsteps and the rest of a frame's small things, and the physics.
+    fn feel_step(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let me = self.me;
+        let f = &self.game.fighters[me];
+        let p = f.body;
+        let alive = f.alive;
+        let w = &WEAPONS[f.weapon];
+        let g = *f.gun();
+        let crouched = p.height < afterglow_game::STAND_HEIGHT - 0.1;
+        let ease = |rate: f32| 1.0 - (-rate * dt).exp();
+        let ground = self.surface_name();
+        let fe = &mut self.feel;
+
+        // The eye eases to where the body puts it (but jumps straight there after a respawn).
+        let eye = p.eye().z;
+        fe.eye_z = Some(match fe.eye_z {
+            Some(z) if alive && (eye - z).abs() < 1.0 => z + (eye - z) * ease(18.0),
+            _ => eye,
+        });
+        // A landing dips the view on a spring.
+        let mut sounds = vec![];
+        if alive {
+            if !p.on_ground {
+                fe.fall = fe.fall.max(-p.vel.z);
+            }
+            if p.on_ground && !fe.was_ground {
+                let hard = ((fe.fall - 2.0) / 9.0).clamp(0.0, 1.0);
+                fe.dip_vel -= 0.6 + hard * 1.8;
+                fe.shake = (fe.shake + hard * 0.25).min(1.0);
+                sounds.push(format!("land|{}|{:.2}", ground, 0.3 + hard));
+                fe.fall = 0.0;
+            }
+            if !p.on_ground && fe.was_ground && p.vel.z > 3.0 {
+                sounds.push("jump".to_string());
+            }
+        }
+        fe.was_ground = p.on_ground;
+        let acc = -90.0 * fe.dip - 15.0 * fe.dip_vel;
+        fe.dip_vel += acc * dt;
+        fe.dip = (fe.dip + fe.dip_vel * dt).clamp(-0.22, 0.06);
+
+        // Lean into a strafe, away from a wall being run along, a little into a slide; widen the view with speed.
+        let fwd = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0);
+        let right = Vec3::new(fwd.y, -fwd.x, 0.0);
+        let strafe = p.vel.dot(right) / afterglow_game::SPRINT_SPEED;
+        let mut roll = strafe * 0.03;
+        if let Some(n) = p.moves.wall {
+            roll += n.dot(right) * 0.13;
+        }
+        if p.sliding() {
+            roll += 0.04;
+        }
+        if !alive {
+            roll = 0.0;
+        }
+        fe.roll += (roll - fe.roll) * ease(9.0);
+        let fast = ((p.speed() - afterglow_game::WALK_SPEED) / (afterglow_game::SPRINT_SPEED - afterglow_game::WALK_SPEED)).clamp(0.0, 1.0);
+        let fov = 1.0 + 0.07 * fast * (1.0 - fe.aim) + if p.sliding() { 0.06 } else { 0.0 };
+        fe.fov += (if fe.fov == 0.0 { 1.0 } else { fov } - fe.fov) * ease(6.0);
+        if fe.fov == 0.0 {
+            fe.fov = 1.0;
+        }
+
+        // Aiming eases in and out.
+        let aiming = alive && f.switching <= 0.0 && if self.host { f.aiming } else { self.aim };
+        let target = if aiming { 1.0 } else { 0.0 };
+        fe.aim += (target - fe.aim) * ease(if aiming { 13.0 } else { 16.0 });
+        if (fe.aim - target).abs() < 0.002 {
+            fe.aim = target;
+        }
+
+        // The gun trails a turn and swings back.
+        let look = (self.input.yaw, self.input.pitch);
+        if let Some(last) = fe.last_look {
+            let (dy, dp) = (wrap(look.0 - last.0), look.1 - last.1);
+            let k = 1.0 - 0.7 * fe.aim;
+            fe.lag.0 = (fe.lag.0 - dy * k).clamp(-0.2, 0.2);
+            fe.lag.1 = (fe.lag.1 - dp * k).clamp(-0.2, 0.2);
+        }
+        fe.last_look = Some(look);
+        let back = (-dt * 11.0).exp();
+        fe.lag = (fe.lag.0 * back, fe.lag.1 * back);
+        fe.punch *= (-dt * 13.0).exp();
+        fe.shake = (fe.shake - dt * 1.4).max(0.0);
+
+        // Once a spray stops, the view settles back down the way recoil pushed it up.
+        if self.time - self.my_last_shot > w.interval + 0.12 && fe.owed > 0.0 {
+            let back = (fe.owed * 9.0 + 0.02) * dt;
+            let back = back.min(fe.owed);
+            fe.owed -= back;
+            self.input.pitch -= back;
+        }
+
+        // A sniper's scope drifts with breathing (less crouched and still); the drift moves the aim itself.
+        let scoped = w.zoom > 1.8 && fe.aim > 0.5;
+        let sway = if scoped && alive {
+            let k = if crouched { 0.4 } else { 1.0 } * if p.speed() > 1.0 { 2.2 } else { 1.0 } * if w.zoom > 3.0 { 1.0 } else { 0.5 };
+            ((self.time * 0.85).sin() * 0.0032 * k, (self.time * 1.7).sin() * 0.0021 * k)
+        } else {
+            (0.0, 0.0)
+        };
+        self.input.yaw += sway.0 - fe.sway.0;
+        self.input.pitch += sway.1 - fe.sway.1;
+        fe.sway = sway;
+        if let Some(last) = &mut fe.last_look {
+            *last = (self.input.yaw, self.input.pitch);
+        }
+
+        // Our own gun's sounds: reloading, switching, the click of an empty magazine.
+        if alive {
+            if g.reloading > 0.0 && !fe.reloading {
+                sounds.push(format!("reload|{}|{:.2}", f.weapon, w.reload));
+            }
+            if f.weapon != fe.weapon {
+                sounds.push("switch".into());
+            }
+            if self.fire && g.ammo == 0 && g.reloading <= 0.0 && self.time - fe.last_empty > 0.35 {
+                fe.last_empty = self.time;
+                sounds.push("empty".into());
+            }
+        }
+        fe.reloading = g.reloading > 0.0;
+        fe.weapon = f.weapon;
+
+        // Footsteps: ours, and everyone else's from where they are.
+        let n = self.game.fighters.len();
+        if fe.steps.len() != n {
+            fe.steps = vec![0.0; n];
+        }
+        let mut steps = vec![];
+        for (i, o) in self.game.fighters.iter().enumerate() {
+            let b = &o.body;
+            if !o.alive || !b.on_ground || b.speed() < 1.6 || b.sliding() {
+                if i < fe.steps.len() {
+                    fe.steps[i] = fe.steps[i].min(0.6);
+                }
+                continue;
+            }
+            let low = b.height < afterglow_game::STAND_HEIGHT - 0.1;
+            let stride = if b.speed() > 6.5 { 2.2 } else if low { 1.3 } else { 1.75 };
+            fe.steps[i] += b.speed() * dt;
+            if fe.steps[i] >= stride {
+                fe.steps[i] -= stride;
+                let loud = if low { 0.25 } else { (b.speed() / afterglow_game::SPRINT_SPEED).clamp(0.35, 1.0) };
+                steps.push((i, b.pos, loud));
+            }
+        }
+        for (i, at, loud) in steps {
+            let s = format!("step|{}|{:.2}|{:.2}|{:.2}|{}|{:.2}", self.surface(i), at.x, at.y, at.z, (i == me) as u8, loud);
+            self.sound(s);
+        }
+        for s in sounds {
+            self.sound(s);
+        }
+
+        // Ragdolls get up when their fighter does; the living push loose things about.
+        for i in 0..n {
+            if self.game.fighters[i].alive && self.fallen.get(i).is_some_and(|f| f.is_some()) {
+                self.fallen[i] = None;
+                self.phys.end_ragdoll(i);
+            }
+        }
+        let movers: Vec<(Vec3, f32)> =
+            self.game.fighters.iter().map(|o| if o.alive { (o.body.pos, o.body.height) } else { (Vec3::new(0.0, 0.0, -50.0), 1.8) }).collect();
+        self.phys.set_movers(&movers);
+        self.phys.step(dt);
+    }
+
+    fn surface_name(&self) -> &'static str {
+        self.surface(self.me)
+    }
+
+    /// Fighter `i` as the renderer draws them. `standing` draws them as they were before falling.
+    fn figure_of(&self, i: usize, standing: bool) -> Figure {
+        let f = &self.game.fighters[i];
+        let (clip, time, hold) = if !f.alive && !standing {
+            ("Death", f.dead_for, true)
+        } else {
+            let v = f.body.vel.truncate();
+            let fwd = Vec3::new(f.body.yaw.cos(), f.body.yaw.sin(), 0.0).truncate();
+            let along = v.dot(fwd);
+            let across = v.perp_dot(fwd);
+            let firing = f.since_shot < 0.25;
+            let t = self.time + i as f32 * 0.37;
+            let low = f.body.height < 1.5;
+            // Legs and body from the Universal Animation Library; the arms are posed onto the gun after.
+            let (clip, t) = if !f.body.on_ground && f.body.moves.wall.is_none() {
+                ("Jump_Loop", t)
+            } else if v.length() < 0.6 {
+                if low { ("Crouch_Idle_Loop", t) } else if firing { ("Idle_Gun_Shoot", t) } else { ("Idle_Gun_Pointing", t) }
+            } else if low {
+                ("Crouch_Fwd_Loop", if along < -0.3 { -t } else { t })
+            } else if along.abs() >= across.abs() {
+                let clip = if v.length() > 6.5 { "Sprint_Loop" } else { "Jog_Fwd_Loop" };
+                // Backing off: the jog played in reverse.
+                (clip, if along > 0.0 { t } else { -t })
+            } else if across > 0.0 {
+                ("Run_Right", t)
+            } else {
+                ("Run_Left", t)
+            };
+            (clip, t, false)
+        };
+        Figure { team: self.side(i), body: i % afterglow_look::CHARACTERS.len(), at: f.body.pos, yaw: f.body.yaw, clip, time, hold, weapon: f.weapon }
     }
 
     /// Turn events into effects, recoil and the HUD's flashes.
     fn react(&mut self, events: &[Event]) {
         let me = self.me;
-        // The view kicks once per call however many pellets flew.
+        // The view kicks once per call however many pellets flew, and each gun is heard once.
         let mut kicked = false;
+        let mut heard: Vec<usize> = vec![];
         for e in events {
             match *e {
                 Event::Shot { by, from, to, hit } => {
@@ -653,6 +978,16 @@ impl Game {
                             let up = if w.auto { b.0 - a.0 } else { w.kick.0 };
                             self.input.pitch = (self.input.pitch + up * VIEW_KICK).min(1.5);
                             self.input.yaw -= (b.1 - a.1) * VIEW_KICK;
+                            self.feel.owed += up * VIEW_KICK;
+                            // The camera alone jumps further and settles; heavy guns shake it.
+                            self.feel.punch += up * 0.9 + 0.004;
+                            self.feel.shake = (self.feel.shake + (w.kick.0 * 6.0).min(0.35)).min(1.0);
+                            if self.feel.last_look.is_some() {
+                                self.feel.last_look = Some((self.input.yaw, self.input.pitch));
+                            }
+                            // A spent case flies out to the right (the Scattergun's when it pumps).
+                            let at = from + fwd * 0.35 + right * 0.16 - Vec3::Z * 0.1;
+                            self.phys.shell(at, right, f.body.vel, w.pellets > 1 || w.damage > 50.0);
                         }
                         // The tracer leaves the held gun, below and right of the eye.
                         let muzzle = from + fwd * 0.7 + right * 0.15 - Vec3::Z * 0.15;
@@ -661,22 +996,53 @@ impl Game {
                         let muzzle = f.body.pos + Vec3::Z * (f.body.height * 0.72) + fwd * 0.75 + right * 0.12;
                         self.effects.push(Effect::Flash { at: muzzle, age: 0.0 });
                         self.effects.push(Effect::Tracer { from: muzzle, to, team: side, age: 0.0 });
+                        let near = self.game.fighters[me].body.pos.distance(f.body.pos) < 25.0;
+                        if near && !heard.contains(&by) {
+                            self.phys.shell(muzzle - fwd * 0.5, right, f.body.vel, false);
+                        }
+                    }
+                    if !heard.contains(&by) {
+                        heard.push(by);
+                        let at = self.game.fighters[by].body.eye();
+                        let weapon = self.game.fighters[by].weapon;
+                        self.sound(format!("shot|{}|{:.2}|{:.2}|{:.2}|{}", weapon, at.x, at.y, at.z, (by == me) as u8));
                     }
                     self.effects.push(Effect::Impact { at: to, blood: hit.is_some(), age: 0.0 });
+                    let weapon = &WEAPONS[self.game.fighters[by].weapon];
+                    self.phys.shot(from, to, hit.is_none(), (weapon.damage * 0.35).clamp(4.0, 30.0));
+                    if hit.is_none() {
+                        let back = (from - to).normalize_or_zero() * 0.02;
+                        if self.effects.iter().filter(|e| matches!(e, Effect::Mark { .. })).count() >= MARKS {
+                            if let Some(k) = self.effects.iter().position(|e| matches!(e, Effect::Mark { .. })) {
+                                self.effects.remove(k);
+                            }
+                        }
+                        self.effects.push(Effect::Mark { at: to + back, age: 0.0 });
+                        if self.game.fighters[me].body.pos.distance(to) < 30.0 && heard.len() <= 2 {
+                            self.sound(format!("ricochet|{:.2}|{:.2}|{:.2}", to.x, to.y, to.z));
+                        }
+                    }
                 }
                 Event::Hit { by, victim, head, .. } => {
-                    if by == me {
+                    if by == me && victim != me {
                         self.since_hit = 0.0;
                         self.hit_head = head;
+                        self.sound(format!("hit|{}", head as u8));
                     }
                     if victim == me {
                         self.since_hurt = 0.0;
+                        self.feel.hurt_by = (by != me && by < self.game.fighters.len()).then_some(by);
+                        self.feel.shake = (self.feel.shake + 0.35).min(1.0);
+                        self.feel.punch -= 0.01;
+                        self.sound("hurt".into());
                     }
                 }
                 Event::Kill { by, victim, head } => {
-                    if by == me {
+                    if by == me && victim != me {
                         self.since_kill = 0.0;
+                        self.sound(format!("kill|{}", head as u8));
                     }
+                    self.fall(by, victim, head);
                     let n = self.game.fighters.len();
                     if by < n && victim < n {
                         let (k, v) = (&self.game.fighters[by], &self.game.fighters[victim]);
@@ -700,6 +1066,10 @@ impl Game {
                 }
                 Event::StrikeHit { by, at } => {
                     self.effects.push(Effect::Blast { at, age: 0.0 });
+                    self.phys.blast(at, STRIKE_RING * 1.4);
+                    let d = self.game.fighters[me].body.pos.distance(at);
+                    self.feel.shake = (self.feel.shake + (1.0 - d / 40.0).clamp(0.0, 1.0)).min(1.0);
+                    self.sound(format!("blast|{:.2}|{:.2}|{:.2}", at.x, at.y, at.z));
                     if by < self.game.fighters.len() {
                         self.banners.push(format!("strike|{}", self.side(by)));
                     }
@@ -708,6 +1078,26 @@ impl Game {
                 _ => {}
             }
         }
+    }
+
+    /// Fighter `victim` falls as a ragdoll, knocked away from `by` (harder for a headshot).
+    fn fall(&mut self, by: usize, victim: usize, head: bool) {
+        let n = self.game.fighters.len();
+        if victim >= n || victim == self.me {
+            return;
+        }
+        if self.fallen.len() != n {
+            self.fallen = vec![None; n];
+        }
+        let stood = self.figure_of(victim, true);
+        let Some(parts) = self.look.ragdoll_start(&stood) else { return };
+        let v = &self.game.fighters[victim].body;
+        let from = if by < n && by != victim { self.game.fighters[by].body.pos } else { v.pos - Vec3::new(v.yaw.cos(), v.yaw.sin(), 0.0) };
+        let away = (v.pos - from).truncate().normalize_or_zero().extend(0.0);
+        let (part, at) = if head { (HEAD, parts[HEAD].b) } else { (CHEST, (parts[CHEST].a + parts[CHEST].b) * 0.5) };
+        let push = away * if head { 45.0 } else { 70.0 } + Vec3::Z * 10.0;
+        self.phys.ragdoll(victim, &parts, v.vel, part, at, push);
+        self.fallen[victim] = Some(stood);
     }
 
     /// What the camera sees this frame.
@@ -730,53 +1120,37 @@ impl Game {
             };
             (eye, p.pitch * (1.0 - k) - 0.55 * k)
         };
-        let figures = self
-            .game
-            .fighters
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != self.me)
-            .map(|(i, f)| {
-                let (clip, time, hold) = if !f.alive {
-                    ("Death", f.dead_for, true)
-                } else {
-                    let v = f.body.vel.truncate();
-                    let fwd = Vec3::new(f.body.yaw.cos(), f.body.yaw.sin(), 0.0).truncate();
-                    let along = v.dot(fwd);
-                    let across = v.perp_dot(fwd);
-                    let firing = f.since_shot < 0.25;
-                    let t = self.time + i as f32 * 0.37;
-                    let low = f.body.height < 1.5;
-                    // Legs and body from the Universal Animation Library; the arms are posed onto the gun after.
-                    let (clip, t) = if !f.body.on_ground && f.body.moves.wall.is_none() {
-                        ("Jump_Loop", t)
-                    } else if v.length() < 0.6 {
-                        if low { ("Crouch_Idle_Loop", t) } else if firing { ("Idle_Gun_Shoot", t) } else { ("Idle_Gun_Pointing", t) }
-                    } else if low {
-                        ("Crouch_Fwd_Loop", if along < -0.3 { -t } else { t })
-                    } else if along.abs() >= across.abs() {
-                        let clip = if v.length() > 6.5 { "Sprint_Loop" } else { "Jog_Fwd_Loop" };
-                        // Backing off: the jog played in reverse.
-                        (clip, if along > 0.0 { t } else { -t })
-                    } else if across > 0.0 {
-                        ("Run_Right", t)
-                    } else {
-                        ("Run_Left", t)
-                    };
-                    (clip, t, false)
-                };
-                Figure { team: self.side(i), body: i % afterglow_look::CHARACTERS.len(), at: f.body.pos, yaw: f.body.yaw, clip, time, hold, weapon: f.weapon }
-            })
-            .collect();
+        let mut ragdolls = vec![];
+        let mut figures = vec![];
+        for i in 0..self.game.fighters.len() {
+            if i == self.me {
+                continue;
+            }
+            match (self.fallen.get(i).copied().flatten(), self.phys.ragdoll_moves(i)) {
+                (Some(stood), Some(moves)) if !self.game.fighters[i].alive => ragdolls.push((stood, moves)),
+                _ => figures.push(self.figure_of(i, false)),
+            }
+        }
         let w = &WEAPONS[me.weapon];
         let g = me.gun();
-        let zoom = if self.aiming() { w.zoom } else { 1.0 };
+        let zoom = self.zoom();
+        let fe = &self.feel;
+        // Shake: a jitter of the view that fades, felt as its square.
+        let jolt = fe.shake * fe.shake;
+        let t = self.time;
+        let (shake_yaw, shake_pitch, shake_roll) = (
+            jolt * 0.03 * ((t * 41.0).sin() + 0.5 * (t * 67.0).sin()),
+            jolt * 0.025 * ((t * 37.0).cos() + 0.5 * (t * 59.0).sin()),
+            jolt * 0.02 * (t * 29.0).sin(),
+        );
+        let eye = if me.alive { Vec3::new(eye.x, eye.y, fe.eye_z.unwrap_or(eye.z) + fe.dip) } else { eye };
+        let scoped = w.zoom > 1.8 && fe.aim > 0.65;
         // Out of sight while switching: the gun drops away and the new one comes up.
         let switching = (me.switching / afterglow_game::combat::SWITCH_TIME).clamp(0.0, 1.0);
         View {
             eye,
-            yaw: p.yaw,
-            pitch,
+            yaw: p.yaw + shake_yaw,
+            pitch: pitch + if me.alive { fe.punch } else { 0.0 } + shake_pitch,
             time: self.time,
             stride: self.stride,
             pace: if p.on_ground && me.alive { (p.speed() / afterglow_game::SPRINT_SPEED).min(1.0) } else { 0.0 },
@@ -786,7 +1160,7 @@ impl Game {
             flash: me.since_shot < 0.04,
             reload: if g.reloading > 0.0 { 1.0 - g.reloading / w.reload } else if switching > 0.0 { 0.5 * switching } else { 0.0 },
             // Looking down a scope hides the gun; the page draws the scope.
-            no_gun: !me.alive || zoom > 2.0,
+            no_gun: !me.alive || scoped,
             weapon: me.weapon,
             zoom,
             // Each recon drone circles high over the middle of the map.
@@ -805,8 +1179,21 @@ impl Game {
                 })
                 .collect(),
             strikes: self.game.strikes.iter().map(|s| (s.at, s.left)).collect(),
+            roll: fe.roll + shake_roll,
+            fov: fe.fov,
+            aim: if OPTICS[me.weapon.min(7)] == 0 { fe.aim * 0.8 } else { fe.aim },
+            lag: fe.lag,
+            land: (-fe.dip / 0.15).clamp(0.0, 1.0),
+            ragdolls,
+            loose: self.phys.boxes(),
+            optic: OPTICS[me.weapon.min(7)],
         }
     }
+}
+
+/// An angle brought into -pi..pi.
+fn wrap(a: f32) -> f32 {
+    (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
 #[cfg(target_arch = "wasm32")]
