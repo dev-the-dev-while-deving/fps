@@ -7,7 +7,8 @@ the browser has none). Two teams of operatives, cyan and magenta, fight over Neo
 **Status: milestone 2, rooms.** Play against bots, or open a room and send friends its link or four-letter code (up
 to 8 players; bots fill the empty places). Free-for-all deathmatch (first to 20) or team deathmatch (first team to
 30). Five guns on keys 1 to 5 or the wheel: Pulse Rifle, Vector SMG, Scattergun, Rail Sniper (right-click to scope)
-and Sidearm. Five dawn maps: Neon Avenue, Freight Yard, Plaza, Underpass and Rooftops. Better characters are in progress.
+and Sidearm. Five dawn maps: Neon Avenue, Freight Yard, Plaza, Underpass and Rooftops. Four player characters (Quaternius
+modular Swat, Soldier, Spacesuit and SciFi) in team colours, animated with the Cyberpunk Kit's clips.
 
 Rooms are peer to peer: the host's browser runs the match and sends it to the guests about 20 times a second over
 WebRTC data channels (PeerJS; its public broker only introduces the browsers). Guests move their own fighter at

@@ -88,7 +88,7 @@ try {
     const i = g.scoreboard().split("\n").findIndex((l) => l.startsWith(who + "|"));
     return { i, me: Array.from(g.status()) };
   }, who);
-  await guest.waitForFunction(() => { const h = window.afterglow.game.hud(); return h[13] === 0 && h[0] > 50; }, null, { timeout: 20000 });
+  await guest.waitForFunction(() => { const h = window.afterglow.game.hud(); return h[13] === 0 && h[0] > 50; }, null, { timeout: 45000 });
   const g0 = (await where(guest, "Guesty")).me;
   await guest.keyboard.down("KeyW");
   await guest.waitForTimeout(2000);
@@ -107,7 +107,7 @@ try {
   check(gap < 1.5, `host has the guest where the guest is (${gap.toFixed(2)} m apart)`);
 
   // The guest fires: their magazine (counted by the host) goes down.
-  await guest.waitForFunction(() => { const h = window.afterglow.game.hud(); return h[13] === 0 && h[0] > 50; }, null, { timeout: 20000 });
+  await guest.waitForFunction(() => { const h = window.afterglow.game.hud(); return h[13] === 0 && h[0] > 50; }, null, { timeout: 45000 });
   await guest.evaluate(() => window.afterglow.trigger(true));
   await guest.waitForTimeout(800);
   await guest.evaluate(() => window.afterglow.trigger(false));

@@ -273,53 +273,124 @@ impl Model {
     /// even where the two rigs' bones point their local axes differently. The hips' movement is scaled by how
     /// much taller or shorter this model's hips are. Bones this model lacks are skipped.
     pub fn borrow_clips(&mut self, from: &Model) {
-        let src_rest = rot_globals(&from.rest, &from.parents);
-        let dst_rest = rot_globals(&self.rest, &self.parents);
-        // Target bone -> source bone, and the fixed turn between their frames at rest.
-        let map: Vec<Option<(usize, Quat)>> = (0..self.names.len())
-            .map(|i| {
-                let j = from.node(&self.names[i]).filter(|_| !self.names[i].is_empty())?;
-                Some((j, src_rest[j].inverse() * dst_rest[i]))
-            })
-            .collect();
-        let hips = |m: &Model| m.node("Hips").map(|i| rot_globals_len(m, i)).unwrap_or(1.0).max(1e-6);
-        let scale = hips(self) / hips(from);
+        let src_rest = globals(&from.rest, &from.parents);
+        let dst_rest = globals(&self.rest, &self.parents);
+        let rot = |m: &Mat4| m.to_scale_rotation_translation().1;
+        let pos = |m: &Mat4| m.w_axis.truncate();
+        let n = self.names.len();
+        // Target bone -> source bone.
+        let src_of: Vec<Option<usize>> =
+            (0..n).map(|i| from.node(&self.names[i]).filter(|_| !self.names[i].is_empty())).collect();
+        // How each target bone must turn, at rest, to point the way its source bone points at rest (the two rigs
+        // rest in different poses: the operative with arms down, the modular characters in a T).
+        let mut align: Vec<Option<Quat>> = vec![None; n];
+        for i in 0..n {
+            let Some(j) = src_of[i] else { continue };
+            let child = (0..n).find(|&k| self.parents[k] == Some(i) && src_of[k].is_some_and(|m| from.parents[m] == Some(j)));
+            if let Some(k) = child {
+                let m = src_of[k].unwrap();
+                let d_dst = (pos(&dst_rest[k]) - pos(&dst_rest[i])).normalize_or_zero();
+                let d_src = (pos(&src_rest[m]) - pos(&src_rest[j])).normalize_or_zero();
+                if d_dst != Vec3::ZERO && d_src != Vec3::ZERO {
+                    align[i] = Some(Quat::from_rotation_arc(d_dst, d_src));
+                }
+            }
+        }
+        // Bones with no matched child (hands, head) turn as their parent was turned.
+        for i in 0..n {
+            if src_of[i].is_some() && align[i].is_none() {
+                let mut p = self.parents[i];
+                while let Some(q) = p {
+                    if let Some(a) = align[q] {
+                        align[i] = Some(a);
+                        break;
+                    }
+                    p = self.parents[q];
+                }
+            }
+        }
+        // A rig without the operative's "Weapon" bone gets one on its right hand, placed so a held gun sits in the
+        // hand as it does in the operative's.
+        if self.node("Weapon").is_none() {
+            if let (Some(w), Some(hand)) = (from.node("Weapon"), self.node("Hand.R")) {
+                let src_hand = from.parents[w].unwrap_or(w);
+                let (hs, _, hp) = dst_rest[hand].to_scale_rotation_translation();
+                let a = align[hand].unwrap_or(Quat::IDENTITY);
+                let aligned = Mat4::from_scale_rotation_translation(hs, a * rot(&dst_rest[hand]), hp);
+                let (ws, wr, wp) = src_rest[w].to_scale_rotation_translation();
+                let size = |m: &Model, g: &[Mat4]| m.node("Hips").map(|i| pos(&g[i]).y).unwrap_or(1.0).max(1e-3);
+                let k = size(self, &dst_rest) / size(from, &src_rest);
+                let off = (wp - pos(&src_rest[src_hand])) * k;
+                let want = Mat4::from_scale_rotation_translation(ws, wr, hp + off);
+                let (ls, lr, lt) = (aligned.inverse() * want).to_scale_rotation_translation();
+                self.names.push("Weapon".into());
+                self.parents.push(Some(hand));
+                self.rest.push(Trs { t: lt, r: lr, s: ls });
+            }
+        }
+        let height = |m: &Model, g: &[Mat4]| m.node("Hips").map(|i| pos(&g[i]).y).unwrap_or(1.0).max(1e-3);
+        let scale = height(self, &dst_rest) / height(from, &src_rest);
         let (src_hips, dst_hips) = (from.node("Hips"), self.node("Hips"));
         for c in &from.clips {
             let frames = ((c.duration * 30.0).ceil() as usize).max(1) + 1;
             let times: Vec<f32> = (0..frames).map(|k| c.duration * k as f32 / (frames - 1) as f32).collect();
-            let mut rot: Vec<Vec<Quat>> = vec![Vec::with_capacity(frames); self.names.len()];
+            let mut rots: Vec<Vec<Quat>> = vec![Vec::with_capacity(frames); n];
             let mut hips_t = Vec::with_capacity(frames);
             for &t in &times {
-                let local = from.local_at(c, t);
-                let src = rot_globals(&local, &from.parents);
-                // Globals of the target, parents first (nodes are not ordered, so resolve recursively).
-                let mut dst: Vec<Option<Quat>> = vec![None; self.names.len()];
-                fn get(i: usize, m: &Model, map: &[Option<(usize, Quat)>], src: &[Quat], dst: &mut Vec<Option<Quat>>) -> Quat {
+                let src = globals(&from.local_at(c, t), &from.parents);
+                // The target's global turn per bone, parents first.
+                let mut dst: Vec<Option<Quat>> = vec![None; n];
+                #[allow(clippy::too_many_arguments)]
+                fn get(
+                    i: usize,
+                    m: &Model,
+                    src_of: &[Option<usize>],
+                    align: &[Option<Quat>],
+                    src: &[Mat4],
+                    src_rest: &[Mat4],
+                    dst_rest: &[Mat4],
+                    dst: &mut Vec<Option<Quat>>,
+                ) -> Quat {
                     if let Some(q) = dst[i] {
                         return q;
                     }
-                    let parent = m.parents[i].map(|p| get(p, m, map, src, dst)).unwrap_or(Quat::IDENTITY);
-                    let q = match map[i] {
-                        Some((j, offset)) => src[j] * offset,
-                        None => parent * m.rest[i].r,
+                    let rot = |m: &Mat4| m.to_scale_rotation_translation().1;
+                    let q = match (src_of[i], align[i]) {
+                        (Some(j), Some(a)) => {
+                            // How the source bone has turned from its rest, in the model's frame.
+                            let turned = rot(&src[j]) * rot(&src_rest[j]).inverse();
+                            turned * a * rot(&dst_rest[i])
+                        }
+                        _ => {
+                            let parent = m.parents[i]
+                                .map(|p| get(p, m, src_of, align, src, src_rest, dst_rest, dst))
+                                .unwrap_or(Quat::IDENTITY);
+                            parent * m.rest[i].r
+                        }
                     };
                     dst[i] = Some(q);
                     q
                 }
-                for i in 0..self.names.len() {
-                    let g = get(i, self, &map, &src, &mut dst);
-                    let parent = self.parents[i].map(|p| dst[p].unwrap()).unwrap_or(Quat::IDENTITY);
-                    rot[i].push((parent.inverse() * g).normalize());
+                for i in 0..n {
+                    let g = get(i, self, &src_of, &align, &src, &src_rest, &dst_rest, &mut dst);
+                    let parent = self.parents[i]
+                        .map(|p| get(p, self, &src_of, &align, &src, &src_rest, &dst_rest, &mut dst))
+                        .unwrap_or(Quat::IDENTITY);
+                    rots[i].push((parent.inverse() * g).normalize());
                 }
-                if let (Some(s), Some(_)) = (src_hips, dst_hips) {
-                    hips_t.push(local[s].t * scale);
+                if let (Some(s), Some(h)) = (src_hips, dst_hips) {
+                    // The hips move (bob, crouch, fall) as the source's do, scaled to this model's height.
+                    let moved = (pos(&src[s]) - pos(&src_rest[s])) * scale;
+                    let world = pos(&dst_rest[h]) + moved;
+                    let parent = self.parents[h].map(|p| dst_rest[p]).unwrap_or(Mat4::IDENTITY);
+                    hips_t.push(parent.inverse().transform_point3(world));
                 }
             }
-            let mut channels: Vec<Channel> = rot
+            let _ = rot;
+            let mut channels: Vec<Channel> = rots
                 .into_iter()
                 .enumerate()
-                .filter(|(i, _)| map[*i].is_some())
+                .filter(|(i, _)| src_of[*i].is_some())
                 .map(|(node, v)| Channel { node, times: times.clone(), track: Track::R(v) })
                 .collect();
             if let Some(h) = dst_hips {
@@ -449,25 +520,7 @@ fn lerp_at<T: Copy>(v: &[T], i: usize, f: f32, mix: impl Fn(T, T, f32) -> T) -> 
     }
 }
 
-/// Each node's rotation in the model's frame, ignoring translation and scale.
-fn rot_globals(local: &[Trs], parents: &[Option<usize>]) -> Vec<Quat> {
-    let mut out: Vec<Option<Quat>> = vec![None; local.len()];
-    fn get(i: usize, local: &[Trs], parents: &[Option<usize>], out: &mut Vec<Option<Quat>>) -> Quat {
-        if let Some(q) = out[i] {
-            return q;
-        }
-        let q = parents[i].map(|p| get(p, local, parents, out)).unwrap_or(Quat::IDENTITY) * local[i].r;
-        out[i] = Some(q);
-        q
-    }
-    (0..local.len()).map(|i| get(i, local, parents, &mut out)).collect()
-}
-
-/// How far a node sits from its parent at rest (for scaling hip movement).
-fn rot_globals_len(m: &Model, i: usize) -> f32 {
-    m.rest[i].t.length()
-}
-
+/// Each node's transform in the model's frame.
 fn globals(local: &[Trs], parents: &[Option<usize>]) -> Vec<Mat4> {
     let mut out: Vec<Option<Mat4>> = vec![None; local.len()];
     fn get(i: usize, local: &[Trs], parents: &[Option<usize>], out: &mut Vec<Option<Mat4>>) -> Mat4 {

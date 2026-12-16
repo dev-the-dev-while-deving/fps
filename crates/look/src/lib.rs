@@ -1,4 +1,4 @@
-//! What Afterglow draws with apex-render: the map, the players (Quaternius operatives in team colours), the
+//! What Afterglow draws with apex-render: the map, the players (Quaternius characters in team colours), the
 //! first-person gun, and the camera.
 
 pub mod map;
@@ -54,6 +54,40 @@ pub fn operative(team: usize) -> Result<Model, String> {
     Model::from_glb_with(OPERATIVE_GLB, &team_recolour(team), &["Sword"], &[])
 }
 
+/// A player character: Quaternius Ultimate Modular Men and Women (CC0), wearing the operative's animations.
+pub struct Character {
+    pub name: &'static str,
+    pub glb: &'static [u8],
+    /// Materials that take the team colour and glow (visors, trim), and ones that take a dark shade of it.
+    pub accent: &'static [&'static str],
+    pub shade: &'static [&'static str],
+}
+
+pub const CHARACTERS: [Character; 4] = [
+    Character { name: "Swat", glb: include_bytes!("../../../assets/models/Swat.glb"), accent: &["Visor"], shade: &[] },
+    Character { name: "Soldier", glb: include_bytes!("../../../assets/models/Soldier.glb"), accent: &["Grey"], shade: &["Swat"] },
+    Character { name: "Spacesuit", glb: include_bytes!("../../../assets/models/Spacesuit.glb"), accent: &["SciFi_Light_Accent"], shade: &["SciFi_Main"] },
+    Character { name: "SciFi", glb: include_bytes!("../../../assets/models/SciFi.glb"), accent: &["LightBlue"], shade: &["Blue"] },
+];
+
+/// A character in a team's colours, animated with the operative's clips.
+pub fn character(c: &Character, team: usize, anim: &Model) -> Result<Model, String> {
+    let t = TEAM_COLOURS[team.min(1)];
+    let recolour = |name: &str, col: [f32; 3]| {
+        if c.accent.contains(&name) {
+            t
+        } else if c.shade.contains(&name) {
+            [t[0] * 0.22 + col[0], t[1] * 0.22 + col[1], t[2] * 0.22 + col[2]]
+        } else {
+            // The kit's colours are dark for this light: lift them a little.
+            [col[0] * 1.6 + 0.02, col[1] * 1.6 + 0.02, col[2] * 1.6 + 0.02]
+        }
+    };
+    let mut m = Model::from_glb_with(c.glb, &recolour, &[], c.accent)?;
+    m.borrow_clips(anim);
+    Ok(m)
+}
+
 /// An animated model uploaded to the renderer: the model and one mesh per piece.
 pub struct Rig {
     pub model: Model,
@@ -100,6 +134,8 @@ pub struct Figure {
     /// Feet.
     pub at: Vec3,
     pub yaw: f32,
+    /// Which of [`CHARACTERS`] they are.
+    pub body: usize,
     /// Animation by name (see the operative's clips), and how far into it.
     pub clip: &'static str,
     pub time: f32,
@@ -153,7 +189,8 @@ pub struct View {
 /// Everything loaded for drawing a match.
 pub struct Look {
     pub map: Map,
-    pub operatives: [Rig; 2],
+    /// Each character in each team's colours.
+    pub characters: Vec<[Rig; 2]>,
     /// Each gun's mesh and its placement in its own frame: barrel along +x, middle at the origin.
     guns: Vec<(MeshId, Mat4)>,
     /// Each kit prop's mesh and bounds, by name.
@@ -166,10 +203,14 @@ impl Look {
     /// Load everything and build the map called `map` (one of [`map::MAPS`]).
     pub fn new(r: &mut Renderer, device: &apex_render::wgpu::Device, map: &str) -> Result<Look, String> {
         let boxes = r.box_mesh();
-        let operatives = [
-            Rig::upload(r, device, operative(0)?),
-            Rig::upload(r, device, operative(1)?),
-        ];
+        let anim = operative(0)?;
+        let mut characters = Vec::new();
+        for c in &CHARACTERS {
+            characters.push([
+                Rig::upload(r, device, character(c, 0, &anim)?),
+                Rig::upload(r, device, character(c, 1, &anim)?),
+            ]);
+        }
         let mut guns = Vec::new();
         for (bytes, len, turn) in GUNS {
             let m = Model::from_glb(bytes)?;
@@ -181,7 +222,7 @@ impl Look {
             let model = Model::from_glb(bytes)?;
             props.push((name, r.add_mesh(device, &model.merged()), model.min, model.max));
         }
-        let mut look = Look { map: map::build("", boxes), operatives, guns, props, static_items: vec![], boxes };
+        let mut look = Look { map: map::build("", boxes), characters, guns, props, static_items: vec![], boxes };
         look.set_map(map);
         Ok(look)
     }
@@ -233,7 +274,7 @@ impl Look {
     pub fn scene(&self, v: &View, atmo: Atmosphere) -> Scene {
         let mut items = self.static_items.clone();
         for f in &v.figures {
-            let rig = &self.operatives[f.team.min(1)];
+            let rig = &self.characters[f.body % self.characters.len()][f.team.min(1)];
             if let Some(hand) = rig.items(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, &mut items) {
                 // Grip in the hand: the gun's middle sits a little ahead of and above the palm.
                 let gun = hand * Mat4::from_translation(Vec3::new(0.1, 0.0, 0.04)) * Mat4::from_scale(Vec3::splat(0.9));

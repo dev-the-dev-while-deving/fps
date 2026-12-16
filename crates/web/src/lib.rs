@@ -632,7 +632,7 @@ impl Game {
                     };
                     (clip, self.time + i as f32 * 0.37, false)
                 };
-                Figure { team: self.side(i), at: f.body.pos, yaw: f.body.yaw, clip, time, hold, weapon: f.weapon }
+                Figure { team: self.side(i), body: i % afterglow_look::CHARACTERS.len(), at: f.body.pos, yaw: f.body.yaw, clip, time, hold, weapon: f.weapon }
             })
             .collect();
         let w = &WEAPONS[me.weapon];
