@@ -14,12 +14,8 @@ use apex_render::{MeshData, Vertex};
 use glam::{Mat4, Quat, Vec3, Vec4};
 
 /// glTF axes to game axes: x' = z, y' = x, z' = y (a rotation, so handedness is kept).
-pub const GLTF_TO_WORLD: Mat4 = Mat4::from_cols(
-    Vec4::new(0.0, 1.0, 0.0, 0.0),
-    Vec4::new(0.0, 0.0, 1.0, 0.0),
-    Vec4::new(1.0, 0.0, 0.0, 0.0),
-    Vec4::new(0.0, 0.0, 0.0, 1.0),
-);
+pub const GLTF_TO_WORLD: Mat4 =
+    Mat4::from_cols(Vec4::new(0.0, 1.0, 0.0, 0.0), Vec4::new(0.0, 0.0, 1.0, 0.0), Vec4::new(1.0, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, 0.0, 1.0));
 
 /// Linear material colour to the display-space colour apex-render's vertex colours use.
 fn to_display(c: [f32; 4]) -> [f32; 3] {
@@ -80,6 +76,51 @@ pub struct Piece {
     pub glow: bool,
 }
 
+/// One clip's share of a blended pose: which clip, how far into it (seconds, looping) and how much it counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layer {
+    pub clip: Option<usize>,
+    pub time: f32,
+    pub weight: f32,
+}
+
+impl Layer {
+    pub fn new(clip: Option<usize>, time: f32, weight: f32) -> Self {
+        Self { clip, time, weight }
+    }
+}
+
+/// An arm reaching for a point: the arm (upper arm, forearm, hand), the point and the way the elbow points
+/// (game axes, the model's own frame), and optionally a node of the hand's (the hand, or a held gun's bone) to be
+/// turned a given way (game axes).
+#[derive(Clone, Copy, Debug)]
+pub struct Reach {
+    pub arm: [usize; 3],
+    pub target: Vec3,
+    pub pole: Vec3,
+    pub orient: Option<(usize, Quat)>,
+}
+
+/// Turns laid over the clips, for a figure that aims while it moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Adjust {
+    /// The hips (and legs) turned towards where the figure is going, radians to its left; the spine turns back
+    /// as far, so the chest, arms and gun still face the aim.
+    pub hips_yaw: f32,
+    /// The upper body tipped to aim up (positive) or down, radians.
+    pub pitch: f32,
+    /// The upper body rolled over, radians to the figure's right (leaning round a corner).
+    pub roll: f32,
+    /// The upper body knocked back by a hit, 0 to 1.
+    pub flinch: f32,
+}
+
+impl Adjust {
+    fn is_some(&self) -> bool {
+        self.hips_yaw.abs() + self.pitch.abs() + self.roll.abs() + self.flinch.abs() > 1e-4
+    }
+}
+
 /// A loaded model.
 #[derive(Clone, Debug)]
 pub struct Model {
@@ -99,22 +140,14 @@ impl Model {
         Self::from_glb_with(bytes, &|_, c| c, &[], &[])
     }
 
-    pub fn from_glb_recoloured(
-        bytes: &[u8],
-        recolour: &dyn Fn(&str, [f32; 3]) -> [f32; 3],
-    ) -> Result<Model, String> {
+    pub fn from_glb_recoloured(bytes: &[u8], recolour: &dyn Fn(&str, [f32; 3]) -> [f32; 3]) -> Result<Model, String> {
         Self::from_glb_with(bytes, recolour, &[], &[])
     }
 
     /// Load a `.glb` file, choosing each material's colour with `recolour(material name, its colour)` (team
     /// colours, for example), leaving out the meshes named in `hide`, and putting the materials named in `glow`
     /// in pieces of their own that the game draws as lights.
-    pub fn from_glb_with(
-        bytes: &[u8],
-        recolour: &dyn Fn(&str, [f32; 3]) -> [f32; 3],
-        hide: &[&str],
-        glow: &[&str],
-    ) -> Result<Model, String> {
+    pub fn from_glb_with(bytes: &[u8], recolour: &dyn Fn(&str, [f32; 3]) -> [f32; 3], hide: &[&str], glow: &[&str]) -> Result<Model, String> {
         let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
         let blob = gltf.blob.as_deref();
         let doc = &gltf.document;
@@ -158,15 +191,14 @@ impl Model {
             for prim in mesh.primitives() {
                 let mat = prim.material();
                 let lights = glow.contains(&mat.name().unwrap_or(""));
-                let color = recolour(
-                    mat.name().unwrap_or(""),
-                    to_display(mat.pbr_metallic_roughness().base_color_factor()),
-                );
+                let color = recolour(mat.name().unwrap_or(""), to_display(mat.pbr_metallic_roughness().base_color_factor()));
                 let r = prim.reader(|b| match b.source() {
                     gltf::buffer::Source::Bin => blob,
                     _ => None,
                 });
-                let Some(pos) = r.read_positions() else { continue };
+                let Some(pos) = r.read_positions() else {
+                    continue;
+                };
                 let pos: Vec<Vec3> = pos.map(Vec3::from).collect();
                 let normals: Vec<Vec3> = match r.read_normals() {
                     Some(nm) => nm.map(Vec3::from).collect(),
@@ -177,14 +209,8 @@ impl Model {
                     None => (0..pos.len() as u32).collect(),
                 };
                 if skin.is_some() {
-                    let js: Vec<[u16; 4]> = r
-                        .read_joints(0)
-                        .map(|j| j.into_u16().collect())
-                        .unwrap_or_else(|| vec![[0; 4]; pos.len()]);
-                    let ws: Vec<[f32; 4]> = r
-                        .read_weights(0)
-                        .map(|w| w.into_f32().collect())
-                        .unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 0.0]; pos.len()]);
+                    let js: Vec<[u16; 4]> = r.read_joints(0).map(|j| j.into_u16().collect()).unwrap_or_else(|| vec![[0; 4]; pos.len()]);
+                    let ws: Vec<[f32; 4]> = r.read_weights(0).map(|w| w.into_f32().collect()).unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 0.0]; pos.len()]);
                     for tri in idx.chunks_exact(3) {
                         // The bone with the most weight over the triangle's corners takes it.
                         let mut score: Vec<(u16, f32)> = Vec::with_capacity(12);
@@ -200,16 +226,9 @@ impl Model {
                                 }
                             }
                         }
-                        let j = score
-                            .iter()
-                            .max_by(|a, b| a.1.total_cmp(&b.1))
-                            .map(|e| e.0 as usize)
-                            .unwrap_or(0)
-                            .min(joints.len().saturating_sub(1));
+                        let j = score.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0 as usize).unwrap_or(0).min(joints.len().saturating_sub(1));
                         let bone = joints[j];
-                        let entry = by_bone
-                            .entry((bone, lights))
-                            .or_insert_with(|| (inverse[j], MeshData::default()));
+                        let entry = by_bone.entry((bone, lights)).or_insert_with(|| (inverse[j], MeshData::default()));
                         push_tri(&mut entry.1, tri, &pos, &normals, color, Mat4::IDENTITY);
                     }
                 } else {
@@ -238,15 +257,15 @@ impl Model {
                     gltf::buffer::Source::Bin => blob,
                     _ => None,
                 });
-                let Some(times) = r.read_inputs() else { continue };
+                let Some(times) = r.read_inputs() else {
+                    continue;
+                };
                 let times: Vec<f32> = times.collect();
                 duration = duration.max(times.last().copied().unwrap_or(0.0));
                 use gltf::animation::util::ReadOutputs;
                 let track = match r.read_outputs() {
                     Some(ReadOutputs::Translations(t)) => Track::T(t.map(Vec3::from).collect()),
-                    Some(ReadOutputs::Rotations(q)) => {
-                        Track::R(q.into_f32().map(Quat::from_array).collect())
-                    }
+                    Some(ReadOutputs::Rotations(q)) => Track::R(q.into_f32().map(Quat::from_array).collect()),
                     Some(ReadOutputs::Scales(s)) => Track::S(s.map(Vec3::from).collect()),
                     _ => continue,
                 };
@@ -285,15 +304,13 @@ impl Model {
         let pos = |m: &Mat4| m.w_axis.truncate();
         let n = self.names.len();
         // Target bone -> source bone.
-        let src_of: Vec<Option<usize>> =
-            (0..n).map(|i| source(&self.names[i]).and_then(|s| from.node(s)).filter(|_| !self.names[i].is_empty())).collect();
+        let src_of: Vec<Option<usize>> = (0..n).map(|i| source(&self.names[i]).and_then(|s| from.node(s)).filter(|_| !self.names[i].is_empty())).collect();
         // How each target bone must turn, at rest, to point the way its source bone points at rest (the two rigs
         // rest in different poses: the operative with arms down, the modular characters in a T).
         let mut align: Vec<Option<Quat>> = vec![None; n];
         for i in 0..n {
             let Some(j) = src_of[i] else { continue };
-            let kids: Vec<usize> =
-                (0..n).filter(|&k| self.parents[k] == Some(i) && src_of[k].is_some_and(|m| from.parents[m] == Some(j))).collect();
+            let kids: Vec<usize> = (0..n).filter(|&k| self.parents[k] == Some(i) && src_of[k].is_some_and(|m| from.parents[m] == Some(j))).collect();
             // With two matched children (the hips: spine and a leg; the chest: neck and a shoulder) the two give
             // the bone's whole turn, twist included; with one, only the way it points.
             if kids.len() >= 2 {
@@ -356,9 +373,8 @@ impl Model {
         let dst_hips = self.node("Hips");
         let height = |i: Option<usize>, g: &[Mat4]| i.map(|i| pos(&g[i]).y).unwrap_or(1.0).max(1e-3);
         let scale = height(dst_hips, &dst_rest) / height(src_hips, &src_rest);
-        let follow: Vec<usize> = (0..n)
-            .filter(|&i| src_of[i].is_some_and(|j| src_hips.is_some() && from.parents[j] == src_hips) && self.parents[i] != dst_hips)
-            .collect();
+        let follow: Vec<usize> =
+            (0..n).filter(|&i| src_of[i].is_some_and(|j| src_hips.is_some() && from.parents[j] == src_hips) && self.parents[i] != dst_hips).collect();
         for c in &from.clips {
             let frames = ((c.duration * 30.0).ceil() as usize).max(1) + 1;
             let times: Vec<f32> = (0..frames).map(|k| c.duration * k as f32 / (frames - 1) as f32).collect();
@@ -391,9 +407,7 @@ impl Model {
                             turned * a * rot(&dst_rest[i])
                         }
                         _ => {
-                            let parent = m.parents[i]
-                                .map(|p| get(p, m, src_of, align, src, src_rest, dst_rest, dst))
-                                .unwrap_or(Quat::IDENTITY);
+                            let parent = m.parents[i].map(|p| get(p, m, src_of, align, src, src_rest, dst_rest, dst)).unwrap_or(Quat::IDENTITY);
                             parent * m.rest[i].r
                         }
                     };
@@ -402,9 +416,7 @@ impl Model {
                 }
                 for i in 0..n {
                     let g = get(i, self, &src_of, &align, &src, &src_rest, &dst_rest, &mut dst);
-                    let parent = self.parents[i]
-                        .map(|p| get(p, self, &src_of, &align, &src, &src_rest, &dst_rest, &mut dst))
-                        .unwrap_or(Quat::IDENTITY);
+                    let parent = self.parents[i].map(|p| get(p, self, &src_of, &align, &src, &src_rest, &dst_rest, &mut dst)).unwrap_or(Quat::IDENTITY);
                     rots[i].push((parent.inverse() * g).normalize());
                 }
                 if let (Some(s), Some(h)) = (src_hips, dst_hips) {
@@ -462,6 +474,39 @@ impl Model {
         local
     }
 
+    /// Every node's local transform in a blend of clips. Weights need not add up to one; rotations are mixed
+    /// as normalised sums (all turned into the first clip's hemisphere first), which is smooth and cheap for
+    /// clips of one skeleton.
+    fn local_blend(&self, layers: &[Layer]) -> Vec<Trs> {
+        let live: Vec<(&Clip, f32, f32)> =
+            layers.iter().filter(|l| l.weight > 1e-3).filter_map(|l| Some((self.clips.get(l.clip?)?, l.time, l.weight))).collect();
+        match live.len() {
+            0 => return self.rest.clone(),
+            1 => return self.local_at(live[0].0, live[0].1),
+            _ => {}
+        }
+        let total: f32 = live.iter().map(|l| l.2).sum();
+        let mut out: Vec<Trs> = Vec::new();
+        for (k, &(c, t, w)) in live.iter().enumerate() {
+            let pose = self.local_at(c, t);
+            let w = w / total;
+            if k == 0 {
+                out = pose.into_iter().map(|p| Trs { t: p.t * w, r: Quat::from_vec4(Vec4::from(p.r) * w), s: p.s * w }).collect();
+                continue;
+            }
+            for (o, p) in out.iter_mut().zip(pose) {
+                let q = if Vec4::from(o.r).dot(Vec4::from(p.r)) < 0.0 { -p.r } else { p.r };
+                o.t += p.t * w;
+                o.r = Quat::from_vec4(Vec4::from(o.r) + Vec4::from(q) * w);
+                o.s += p.s * w;
+            }
+        }
+        for o in &mut out {
+            o.r = o.r.normalize();
+        }
+        out
+    }
+
     /// The node a node hangs from, and how many nodes there are.
     pub fn parent(&self, i: usize) -> Option<usize> {
         self.parents.get(i).copied().flatten()
@@ -487,19 +532,12 @@ impl Model {
     /// [`Model::pose`], and also where the nodes in `nodes` are (their frames in game axes), to hang things
     /// such as a gun on a hand.
     pub fn pose_with(&self, clip: Option<usize>, time: f32, nodes: &[usize]) -> (Vec<Mat4>, Vec<Mat4>) {
-        let mut local = self.rest.clone();
-        if let Some(c) = clip.and_then(|c| self.clips.get(c)) {
-            let t = if c.duration > 0.0 { time.rem_euclid(c.duration) } else { 0.0 };
-            for ch in &c.channels {
-                let (i, f) = key(&ch.times, t);
-                let tr = &mut local[ch.node];
-                match &ch.track {
-                    Track::T(v) => tr.t = lerp_at(v, i, f, |a, b, f| a.lerp(b, f)),
-                    Track::R(v) => tr.r = lerp_at(v, i, f, |a, b, f| a.slerp(b, f)),
-                    Track::S(v) => tr.s = lerp_at(v, i, f, |a, b, f| a.lerp(b, f)),
-                }
-            }
-        }
+        self.pose_blend(&[Layer::new(clip, time, 1.0)], nodes)
+    }
+
+    /// [`Model::pose_with`] for a blend of clips.
+    pub fn pose_blend(&self, layers: &[Layer], nodes: &[usize]) -> (Vec<Mat4>, Vec<Mat4>) {
+        let local = self.local_blend(layers);
         let g = globals(&local, &self.parents);
         let pieces = self
             .pieces
@@ -516,28 +554,32 @@ impl Model {
     /// arm, and how far ahead of its shoulder the hand goes) a long gun is brought in to the shoulder, keeping the
     /// way it points. Then the arm `arm` (upper arm, forearm, hand) reaches the hand to `grip`, a point in the held
     /// gun's frame (see [`held_frame`]). Returns the pieces' matrices and the held gun's frame, in game axes.
+    #[allow(clippy::too_many_arguments)]
     pub fn pose_two_hands(
         &self,
-        clip: Option<usize>,
-        time: f32,
+        layers: &[Layer],
         weapon: usize,
         arm: [usize; 3],
         grip: Vec3,
         shoulder: Option<([usize; 3], f32)>,
-        lean: Option<(usize, f32)>,
+        body: Option<(usize, Option<usize>, Adjust)>,
     ) -> (Vec<Mat4>, Mat4) {
-        let mut local = match clip.and_then(|c| self.clips.get(c)) {
-            Some(c) => self.local_at(c, time),
-            None => self.rest.clone(),
-        };
+        let mut local = self.local_blend(layers);
         let to_gltf = GLTF_TO_WORLD.inverse();
         let mut g = globals(&local, &self.parents);
-        if let Some((spine, roll)) = lean.filter(|l| l.1.abs() > 1e-3) {
-            // Roll the upper body about the way the figure faces (+x), at the spine: arms, head and gun go with it.
-            let axis = to_gltf.transform_vector3(Vec3::X).normalize();
-            let q = Quat::from_axis_angle(axis, roll);
-            let parent = self.parents[spine].map_or(Quat::IDENTITY, |p| g[p].to_scale_rotation_translation().1);
-            local[spine].r = (parent.inverse() * q * parent * local[spine].r).normalize();
+        let mut aim = Quat::IDENTITY;
+        if let Some((spine, hips, adj)) = body.filter(|b| b.2.is_some()) {
+            // Turns in game axes (the figure faces +x, +z up) carried into the model's frame.
+            let about = |v: Vec3, a: f32| Quat::from_axis_angle(to_gltf.transform_vector3(v).normalize(), a);
+            if let Some(h) = hips.filter(|_| adj.hips_yaw.abs() > 1e-4) {
+                self.turn(&mut local, &g, h, about(Vec3::Z, adj.hips_yaw));
+                g = globals(&local, &self.parents);
+            }
+            // The spine turns back from the hips, tips to the aim and rolls for a lean; a hit knocks it back and
+            // twists it a little.
+            aim = Quat::from_rotation_y(-adj.pitch);
+            let q = about(Vec3::Z, -adj.hips_yaw + adj.flinch * 0.12) * about(Vec3::Y, -adj.pitch - adj.flinch * 0.3) * about(Vec3::X, adj.roll);
+            self.turn(&mut local, &g, spine, q);
             g = globals(&local, &self.parents);
         }
         let mut held = held_frame(GLTF_TO_WORLD * g[weapon]);
@@ -553,16 +595,65 @@ impl Model {
         // Whatever the clip does with the hand (a jog swings it), the gun stays level and points where the
         // figure faces, as a player aiming would hold it.
         let (scale, _, at) = held.to_scale_rotation_translation();
-        held = Mat4::from_scale_rotation_translation(scale, Quat::IDENTITY, at);
+        held = Mat4::from_scale_rotation_translation(scale, aim, at);
         let target = to_gltf.transform_point3(held.transform_point3(grip));
         self.reach(&mut local, &g, arm, target);
         let g = globals(&local, &self.parents);
         (self.pieces_at(&g), held)
     }
 
+    /// Every piece's matrix (game axes) in the blend `layers`, with each arm reached to its target (see [`Reach`]):
+    /// first-person arms holding a gun.
+    pub fn pose_reaching(&self, layers: &[Layer], reaches: &[Reach]) -> Vec<Mat4> {
+        self.pose_reaching_with(layers, reaches, &[]).0
+    }
+
+    /// [`Model::pose_reaching`], and the frames (game axes) of `nodes`.
+    pub fn pose_reaching_with(&self, layers: &[Layer], reaches: &[Reach], nodes: &[usize]) -> (Vec<Mat4>, Vec<Mat4>) {
+        let mut local = self.local_blend(layers);
+        let to_gltf = GLTF_TO_WORLD.inverse();
+        let world_rot = GLTF_TO_WORLD.to_scale_rotation_translation().1;
+        let rot = |m: &Mat4| m.to_scale_rotation_translation().1;
+        for r in reaches {
+            // With a held thing to place, twice: the second time the hand goes as far off as the thing sits from it.
+            let mut target = r.target;
+            for pass in 0..if r.orient.is_some_and(|o| o.0 != r.arm[2]) { 2 } else { 1 } {
+                let g = globals(&local, &self.parents);
+                self.reach_toward(&mut local, &g, r.arm, to_gltf.transform_point3(target), Some(to_gltf.transform_vector3(r.pole)));
+                if let Some((node, want)) = r.orient {
+                    // Turn the hand so that `node` (the hand, or something it holds) ends up turned as wanted.
+                    let g = globals(&local, &self.parents);
+                    let hand = r.arm[2];
+                    let rel = rot(&g[hand]).inverse() * rot(&g[node]);
+                    let hand_want = world_rot.inverse() * want * rel.inverse();
+                    let parent = self.parents[hand].map_or(Quat::IDENTITY, |p| rot(&g[p]));
+                    local[hand].r = (parent.inverse() * hand_want).normalize();
+                    if pass == 0 && node != hand {
+                        let g = globals(&local, &self.parents);
+                        let off = GLTF_TO_WORLD.transform_vector3(g[node].w_axis.truncate() - g[hand].w_axis.truncate());
+                        target = r.target - off;
+                    }
+                }
+            }
+        }
+        let g = globals(&local, &self.parents);
+        (self.pieces_at(&g), nodes.iter().map(|&n| GLTF_TO_WORLD * g[n]).collect())
+    }
+
+    /// Where every node is turned (game axes) in the blend `layers`.
+    pub fn turns(&self, layers: &[Layer]) -> Vec<Quat> {
+        let g = globals(&self.local_blend(layers), &self.parents);
+        g.iter().map(|m| (GLTF_TO_WORLD * *m).to_scale_rotation_translation().1).collect()
+    }
+
     /// Two-bone reach: bend `arm` (upper arm, forearm, hand) so the hand gets to `target` (in the model's frame), the
     /// elbow staying in the arm's current bending plane.
     fn reach(&self, local: &mut [Trs], g: &[Mat4], arm: [usize; 3], target: Vec3) {
+        self.reach_toward(local, g, arm, target, None)
+    }
+
+    /// [`Model::reach`], the elbow bending towards `pole` (a direction in the model's frame) if given.
+    fn reach_toward(&self, local: &mut [Trs], g: &[Mat4], arm: [usize; 3], target: Vec3, pole: Option<Vec3>) {
         let at = |g: &[Mat4], i: usize| g[i].w_axis.truncate();
         let (a, b, c) = (at(g, arm[0]), at(g, arm[1]), at(g, arm[2]));
         let (l1, l2) = ((b - a).length(), (c - b).length());
@@ -572,7 +663,8 @@ impl Model {
         }
         let d = to.length().clamp((l1 - l2).abs() + 1e-4, l1 + l2 - 1e-4);
         let u = to / to.length();
-        let bend = (b - a) - u * (b - a).dot(u);
+        let hint = pole.unwrap_or(b - a);
+        let bend = hint - u * hint.dot(u);
         let v = if bend.length_squared() > 1e-12 { bend.normalize() } else { u.any_orthonormal_vector() };
         let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
         let elbow = a + u * (l1 * cos_a) + v * (l1 * (1.0 - cos_a * cos_a).sqrt());

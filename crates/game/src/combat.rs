@@ -113,20 +113,175 @@ pub const STRIKE_DAMAGE: f32 = 160.0;
 
 /// Every gun, by index (see the constants above).
 pub const WEAPONS: [Weapon; 8] = [
-    Weapon { name: "Pulse Rifle", mag: 30, interval: 0.1, reload: 1.8, damage: 24.0, pellets: 1, headshot: 2.0, spread: 0.004, bloom: 0.009, bloom_max: 0.05, aimed: 0.4, range: 150.0, falloff: (40.0, 90.0, 0.7), auto: true, zoom: 1.35, run: 1.0, kick: (0.007, 0.022), pierce: 0.35 },
-    Weapon { name: "Vector SMG", mag: 40, interval: 0.065, reload: 1.6, damage: 16.0, pellets: 1, headshot: 1.5, spread: 0.012, bloom: 0.006, bloom_max: 0.06, aimed: 0.6, range: 100.0, falloff: (12.0, 35.0, 0.5), auto: true, zoom: 1.15, run: 0.35, kick: (0.004, 0.016), pierce: 0.2 },
-    Weapon { name: "Scattergun", mag: 6, interval: 0.8, reload: 2.4, damage: 14.0, pellets: 8, headshot: 1.5, spread: 0.07, bloom: 0.0, bloom_max: 0.0, aimed: 0.8, range: 45.0, falloff: (7.0, 20.0, 0.25), auto: false, zoom: 1.1, run: 0.15, kick: (0.03, 0.0), pierce: 0.0 },
-    Weapon { name: "Rail Sniper", mag: 5, interval: 1.2, reload: 2.6, damage: 90.0, pellets: 1, headshot: 2.5, spread: 0.06, bloom: 0.0, bloom_max: 0.0, aimed: 0.015, range: 300.0, falloff: (300.0, 301.0, 1.0), auto: false, zoom: 3.5, run: 2.5, kick: (0.05, 0.0), pierce: 0.8 },
-    Weapon { name: "Sidearm", mag: 12, interval: 0.2, reload: 1.3, damage: 30.0, pellets: 1, headshot: 2.0, spread: 0.006, bloom: 0.012, bloom_max: 0.04, aimed: 0.5, range: 120.0, falloff: (25.0, 60.0, 0.6), auto: false, zoom: 1.25, run: 0.5, kick: (0.012, 0.008), pierce: 0.15 },
-    Weapon { name: "Breach Rifle", mag: 25, interval: 0.11, reload: 2.3, damage: 34.0, pellets: 1, headshot: 3.0, spread: 0.005, bloom: 0.012, bloom_max: 0.06, aimed: 0.4, range: 160.0, falloff: (45.0, 100.0, 0.75), auto: true, zoom: 1.35, run: 1.2, kick: (0.009, 0.028), pierce: 0.45 },
-    Weapon { name: "Marksman DMR", mag: 12, interval: 0.3, reload: 2.2, damage: 52.0, pellets: 1, headshot: 2.0, spread: 0.003, bloom: 0.015, bloom_max: 0.04, aimed: 0.3, range: 220.0, falloff: (80.0, 160.0, 0.8), auto: false, zoom: 2.0, run: 1.6, kick: (0.018, 0.004), pierce: 0.5 },
-    Weapon { name: "Hand Cannon", mag: 6, interval: 0.45, reload: 2.0, damage: 55.0, pellets: 1, headshot: 2.0, spread: 0.005, bloom: 0.02, bloom_max: 0.05, aimed: 0.5, range: 120.0, falloff: (20.0, 60.0, 0.6), auto: false, zoom: 1.25, run: 0.7, kick: (0.03, 0.006), pierce: 0.25 },
+    Weapon {
+        name: "Pulse Rifle",
+        mag: 30,
+        interval: 0.1,
+        reload: 1.8,
+        damage: 24.0,
+        pellets: 1,
+        headshot: 2.0,
+        spread: 0.004,
+        bloom: 0.009,
+        bloom_max: 0.05,
+        aimed: 0.4,
+        range: 150.0,
+        falloff: (40.0, 90.0, 0.7),
+        auto: true,
+        zoom: 1.35,
+        run: 1.0,
+        kick: (0.007, 0.022),
+        pierce: 0.35,
+    },
+    Weapon {
+        name: "Vector SMG",
+        mag: 40,
+        interval: 0.065,
+        reload: 1.6,
+        damage: 16.0,
+        pellets: 1,
+        headshot: 1.5,
+        spread: 0.012,
+        bloom: 0.006,
+        bloom_max: 0.06,
+        aimed: 0.6,
+        range: 100.0,
+        falloff: (12.0, 35.0, 0.5),
+        auto: true,
+        zoom: 1.15,
+        run: 0.35,
+        kick: (0.004, 0.016),
+        pierce: 0.2,
+    },
+    Weapon {
+        name: "Scattergun",
+        mag: 6,
+        interval: 0.8,
+        reload: 2.4,
+        damage: 14.0,
+        pellets: 8,
+        headshot: 1.5,
+        spread: 0.07,
+        bloom: 0.0,
+        bloom_max: 0.0,
+        aimed: 0.8,
+        range: 45.0,
+        falloff: (7.0, 20.0, 0.25),
+        auto: false,
+        zoom: 1.1,
+        run: 0.15,
+        kick: (0.03, 0.0),
+        pierce: 0.0,
+    },
+    Weapon {
+        name: "Rail Sniper",
+        mag: 5,
+        interval: 1.2,
+        reload: 2.6,
+        damage: 90.0,
+        pellets: 1,
+        headshot: 2.5,
+        spread: 0.06,
+        bloom: 0.0,
+        bloom_max: 0.0,
+        aimed: 0.015,
+        range: 300.0,
+        falloff: (300.0, 301.0, 1.0),
+        auto: false,
+        zoom: 3.5,
+        run: 2.5,
+        kick: (0.05, 0.0),
+        pierce: 0.8,
+    },
+    Weapon {
+        name: "Sidearm",
+        mag: 12,
+        interval: 0.2,
+        reload: 1.3,
+        damage: 30.0,
+        pellets: 1,
+        headshot: 2.0,
+        spread: 0.006,
+        bloom: 0.012,
+        bloom_max: 0.04,
+        aimed: 0.5,
+        range: 120.0,
+        falloff: (25.0, 60.0, 0.6),
+        auto: false,
+        zoom: 1.25,
+        run: 0.5,
+        kick: (0.012, 0.008),
+        pierce: 0.15,
+    },
+    Weapon {
+        name: "Breach Rifle",
+        mag: 25,
+        interval: 0.11,
+        reload: 2.3,
+        damage: 34.0,
+        pellets: 1,
+        headshot: 3.0,
+        spread: 0.005,
+        bloom: 0.012,
+        bloom_max: 0.06,
+        aimed: 0.4,
+        range: 160.0,
+        falloff: (45.0, 100.0, 0.75),
+        auto: true,
+        zoom: 1.35,
+        run: 1.2,
+        kick: (0.009, 0.028),
+        pierce: 0.45,
+    },
+    Weapon {
+        name: "Marksman DMR",
+        mag: 12,
+        interval: 0.3,
+        reload: 2.2,
+        damage: 52.0,
+        pellets: 1,
+        headshot: 2.0,
+        spread: 0.003,
+        bloom: 0.015,
+        bloom_max: 0.04,
+        aimed: 0.3,
+        range: 220.0,
+        falloff: (80.0, 160.0, 0.8),
+        auto: false,
+        zoom: 2.0,
+        run: 1.6,
+        kick: (0.018, 0.004),
+        pierce: 0.5,
+    },
+    Weapon {
+        name: "Hand Cannon",
+        mag: 6,
+        interval: 0.45,
+        reload: 2.0,
+        damage: 55.0,
+        pellets: 1,
+        headshot: 2.0,
+        spread: 0.005,
+        bloom: 0.02,
+        bloom_max: 0.05,
+        aimed: 0.5,
+        range: 120.0,
+        falloff: (20.0, 60.0, 0.6),
+        auto: false,
+        zoom: 1.25,
+        run: 0.7,
+        kick: (0.03, 0.006),
+        pierce: 0.25,
+    },
 ];
 
 /// Seconds to put one gun away and bring out another.
 pub const SWITCH_TIME: f32 = 0.35;
 /// Spread added at a full sprint (times the gun's `run`), and in the air: moving costs accuracy.
 const MOVE_SPREAD: f32 = 0.03;
+/// A settled first shot's share of a gun's spread, and a crouched shooter's.
+const FIRST_SHOT: f32 = 0.2;
+const CROUCHED: f32 = 0.8;
 /// Shot damage left after going through cover.
 const PIERCED: f32 = 0.5;
 
@@ -391,10 +546,7 @@ impl Fighter {
         wide.min -= reach;
         wide.max += reach;
         wide.ray(from, dir)?;
-        self.parts()
-            .into_iter()
-            .filter_map(|(p, a, b, r)| capsule_ray(from, dir, a, b, r).map(|t| (t, p)))
-            .min_by(|x, y| x.0.total_cmp(&y.0))
+        self.parts().into_iter().filter_map(|(p, a, b, r)| capsule_ray(from, dir, a, b, r).map(|t| (t, p))).min_by(|x, y| x.0.total_cmp(&y.0))
     }
 
     /// A point to aim at: the chest.
@@ -449,31 +601,82 @@ pub fn capsule_ray(from: Vec3, dir: Vec3, a: Vec3, b: Vec3, r: f32) -> Option<f3
 /// Something that happened this step, for effects, sounds and the kill feed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Shot { by: usize, from: Vec3, to: Vec3, hit: Option<usize> },
-    Hit { by: usize, victim: usize, damage: f32, head: bool },
-    Kill { by: usize, victim: usize, head: bool },
-    Reload { by: usize },
-    Spawn { who: usize },
-    MatchOver { winner: usize },
+    Shot {
+        by: usize,
+        from: Vec3,
+        to: Vec3,
+        hit: Option<usize>,
+    },
+    Hit {
+        by: usize,
+        victim: usize,
+        damage: f32,
+        head: bool,
+    },
+    Kill {
+        by: usize,
+        victim: usize,
+        head: bool,
+    },
+    Reload {
+        by: usize,
+    },
+    Spawn {
+        who: usize,
+    },
+    MatchOver {
+        winner: usize,
+    },
     MatchStart,
     /// Rounds: buying has started; the fight has started; a round is over (no winner on a draw).
     RoundStart,
     Fight,
-    RoundOver { winner: Option<usize> },
-    Bought { by: usize, weapon: usize },
+    RoundOver {
+        winner: Option<usize>,
+    },
+    Bought {
+        by: usize,
+        weapon: usize,
+    },
     /// A kill streak paid out (`kills` = DRONE_KILLS or STRIKE_KILLS).
-    Streak { by: usize, kills: u32 },
-    StrikeCalled { by: usize, at: Vec3 },
-    StrikeHit { by: usize, at: Vec3 },
+    Streak {
+        by: usize,
+        kills: u32,
+    },
+    StrikeCalled {
+        by: usize,
+        at: Vec3,
+    },
+    StrikeHit {
+        by: usize,
+        at: Vec3,
+    },
     /// Breach: the charge was picked up, dropped, planted (on site 0 or 1), defused, or went off.
-    PickedUp { by: usize },
-    Dropped { at: Vec3 },
-    Planted { by: usize, site: usize, at: Vec3 },
-    Defused { by: usize },
-    Detonated { at: Vec3 },
+    PickedUp {
+        by: usize,
+    },
+    Dropped {
+        at: Vec3,
+    },
+    Planted {
+        by: usize,
+        site: usize,
+        at: Vec3,
+    },
+    Defused {
+        by: usize,
+    },
+    Detonated {
+        at: Vec3,
+    },
     /// Breach: someone used an ability (1 Z, 2 V, 3 ultimate), and a flare went off.
-    Ability { by: usize, key: u8 },
-    Flare { at: Vec3 },
+    Ability {
+        by: usize,
+        key: u8,
+    },
+    Flare {
+        at: Vec3,
+    },
 }
 
 /// Where a Rounds round is.
@@ -512,7 +715,11 @@ pub enum ChargeAt {
     None,
     Carried(usize),
     Dropped(Vec3),
-    Planted { at: Vec3, site: usize, left: f32 },
+    Planted {
+        at: Vec3,
+        site: usize,
+        left: f32,
+    },
     Defused(Vec3),
     Blown(Vec3),
 }
@@ -671,8 +878,7 @@ impl Match {
             Mode::Team | Mode::Rounds | Mode::Breach => Some(if count(self, 0) <= count(self, 1) { 0 } else { 1 }),
             Mode::FreeForAll => None,
         };
-        let i = self.fighters.iter().position(|f| f.is_bot() && team.is_none_or(|t| f.team == t))
-            .or_else(|| self.fighters.iter().position(|f| f.is_bot()))?;
+        let i = self.fighters.iter().position(|f| f.is_bot() && team.is_none_or(|t| f.team == t)).or_else(|| self.fighters.iter().position(|f| f.is_bot()))?;
         let f = &mut self.fighters[i];
         f.name = name.to_string();
         f.brain = None;
@@ -1011,7 +1217,9 @@ impl Match {
                 let mut best = (f32::MIN, all[0]);
                 for k in 0..10 {
                     // Half the tries are the map's spawn points, half open ground anywhere in the arena.
-                    let s = if k % 2 == 0 { all[self.rng.below(all.len())] } else {
+                    let s = if k % 2 == 0 {
+                        all[self.rng.below(all.len())]
+                    } else {
                         let (a, b) = (self.arena.min, self.arena.max);
                         let p = Vec3::new(a.x + (b.x - a.x) * self.rng.f(), a.y + (b.y - a.y) * self.rng.f(), a.z.max(0.0));
                         let room = Aabb::new(p - Vec3::new(0.6, 0.6, -0.05), p + Vec3::new(0.6, 0.6, crate::STAND_HEIGHT + 0.2));
@@ -1021,13 +1229,8 @@ impl Match {
                         let c = (a + b) * 0.5 - p;
                         (p, c.y.atan2(c.x))
                     };
-                    let near = self
-                        .fighters
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, f)| *j != i && f.alive)
-                        .map(|(_, f)| (f.body.pos - s.0).length())
-                        .fold(f32::MAX, f32::min);
+                    let near =
+                        self.fighters.iter().enumerate().filter(|(j, f)| *j != i && f.alive).map(|(_, f)| (f.body.pos - s.0).length()).fold(f32::MAX, f32::min);
                     if near > best.0 {
                         best = (near, s);
                     }
@@ -1147,9 +1350,15 @@ impl Match {
             let g = &mut f.guns[f.weapon];
             g.ammo -= 1;
             g.cooldown = w.interval;
-            let mut spread = w.spread + g.bloom + MOVE_SPREAD * moving * w.run;
+            // A first shot from a standstill (or a crouch) goes almost exactly where you aim, as tactical
+            // shooters reward: the first bullet is the one that counts.
+            let settled = g.spray < 0.5 && g.bloom < 1e-3 && f.body.on_ground && f.body.speed() < 1.2;
+            let mut spread = w.spread * if settled && w.pellets == 1 { FIRST_SHOT } else { 1.0 } + g.bloom + MOVE_SPREAD * moving * w.run;
             if aiming {
                 spread *= w.aimed;
+            }
+            if f.body.height < crate::STAND_HEIGHT - 0.2 && f.body.on_ground {
+                spread *= CROUCHED;
             }
             spread += shaky;
             g.bloom = (g.bloom + w.bloom).min(w.bloom_max);
@@ -1417,7 +1626,9 @@ impl Match {
                     .iter()
                     .filter(|o| o.team != me.team && o.alive)
                     .map(|o| (o, (o.body.pos - me.body.pos).length()))
-                    .filter(|(o, d)| (o.since_shot < 0.3 && *d < 50.0) || (o.body.speed() > crate::WALK_SPEED + 0.5 && *d < 14.0) || (o.kit.shown > 0.0 && *d < 60.0))
+                    .filter(|(o, d)| {
+                        (o.since_shot < 0.3 && *d < 50.0) || (o.body.speed() > crate::WALK_SPEED + 0.5 && *d < 14.0) || (o.kit.shown > 0.0 && *d < 60.0)
+                    })
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(o, _)| o.body.pos)
             } else {
@@ -1514,7 +1725,13 @@ impl Match {
             };
             let side = me.body.right();
             let strafe = self.fighters[i].brain.as_ref().unwrap().strafe;
-            let strafe = if strafe == 0.0 || room(self, side * strafe) { strafe } else if room(self, -side * strafe) { -strafe } else { 0.0 };
+            let strafe = if strafe == 0.0 || room(self, side * strafe) {
+                strafe
+            } else if room(self, -side * strafe) {
+                -strafe
+            } else {
+                0.0
+            };
             let ahead_ok = room(self, Vec3::new(yaw.cos(), yaw.sin(), 0.0));
             self.fighters[i].brain.as_mut().unwrap().strafe = strafe;
             c.input.right = strafe;
@@ -1698,8 +1915,7 @@ impl Match {
                 Skill::Dash => to_target.is_some_and(|d| d < 14.0) && me.health < 70.0,
                 Skill::Flash => target.is_none() && lead.is_some_and(|d| (6.0..26.0).contains(&d)),
                 Skill::Smoke => {
-                    (me.health < 40.0 && to_target.is_some_and(|d| d > 8.0))
-                        || (attacking && !planted && target.is_none() && (12.0..24.0).contains(&site))
+                    (me.health < 40.0 && to_target.is_some_and(|d| d > 8.0)) || (attacking && !planted && target.is_none() && (12.0..24.0).contains(&site))
                 }
                 Skill::Dart => target.is_none() && (lead.is_some_and(|d| d > 12.0) || (attacking && !planted && (16.0..32.0).contains(&site))),
                 Skill::Wall => c.interact && target.is_none() && (self.charge.at == ChargeAt::Carried(i) || planted),
@@ -1748,7 +1964,13 @@ impl Match {
     /// Two sites on the defenders' half (the second spawn's end), on open ground either side of the middle line.
     fn find_sites(&self) -> Vec<Vec3> {
         let a = self.arena;
-        let centre = |v: &Vec<(Vec3, f32)>, or: Vec3| if v.is_empty() { or } else { v.iter().map(|s| s.0).sum::<Vec3>() / v.len() as f32 };
+        let centre = |v: &Vec<(Vec3, f32)>, or: Vec3| {
+            if v.is_empty() {
+                or
+            } else {
+                v.iter().map(|s| s.0).sum::<Vec3>() / v.len() as f32
+            }
+        };
         let attack = centre(&self.spawns[0], a.min);
         let defend = centre(&self.spawns[1], a.max);
         let along = defend - attack;
@@ -1948,7 +2170,9 @@ mod tests {
     use super::*;
 
     fn arena() -> (World, [Vec<(Vec3, f32)>; 2], Arena) {
-        let world = World { boxes: vec![Aabb::new(Vec3::new(-1.0, -20.0, 0.0), Vec3::new(0.0, 20.0, 5.0)), Aabb::new(Vec3::new(60.0, -20.0, 0.0), Vec3::new(61.0, 20.0, 5.0))] };
+        let world = World {
+            boxes: vec![Aabb::new(Vec3::new(-1.0, -20.0, 0.0), Vec3::new(0.0, 20.0, 5.0)), Aabb::new(Vec3::new(60.0, -20.0, 0.0), Vec3::new(61.0, 20.0, 5.0))],
+        };
         let spawns = [vec![(Vec3::new(3.0, 0.0, 0.0), 0.0)], vec![(Vec3::new(57.0, 0.0, 0.0), std::f32::consts::PI)]];
         (world, spawns, Arena { min: Vec3::new(0.0, -10.0, 0.0), max: Vec3::new(60.0, 10.0, 0.0) })
     }
@@ -1976,7 +2200,10 @@ mod tests {
         assert!(matches!(m.charge.at, ChargeAt::Planted { site: 0, .. }), "{:?}", m.charge.at);
         // Fighter 1 (defending) defuses it.
         m.controls[0] = Controls::default();
-        let at = match m.charge.at { ChargeAt::Planted { at, .. } => at, _ => unreachable!() };
+        let at = match m.charge.at {
+            ChargeAt::Planted { at, .. } => at,
+            _ => unreachable!(),
+        };
         m.fighters[1].body = Player::new(at + Vec3::X * 0.5, 0.0);
         m.fighters[1].body.on_ground = true;
         m.controls[1] = Controls { interact: true, ..Default::default() };
@@ -2318,7 +2545,10 @@ mod tests {
             let mut m = wall_between(thick);
             m.controls[0] = Controls { fire: true, input: Input { pitch: -0.05, ..Default::default() }, ..Default::default() };
             m.step(1.0 / 60.0);
-            let hit = m.events.iter().find_map(|e| match e { Event::Hit { damage, .. } => Some(*damage), _ => None });
+            let hit = m.events.iter().find_map(|e| match e {
+                Event::Hit { damage, .. } => Some(*damage),
+                _ => None,
+            });
             if through {
                 let d = hit.expect("a shot through thin cover hits");
                 assert!(d < WEAPONS[RIFLE].damage * 0.6, "and loses damage ({d})");

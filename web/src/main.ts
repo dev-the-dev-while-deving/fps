@@ -583,6 +583,25 @@ function drawKit(game: Game, breach: boolean) {
 }
 
 /** Breach: who we are this round, the charge, the plant/defuse bar, prompts and the site and charge markers. */
+/** Damage numbers rising over whoever you hit: white, gold for a headshot, fading out. */
+function drawNumbers(game: Game) {
+  const box = $("#numbers");
+  const lines = game.numbers().split("\n").filter(Boolean);
+  while (box.children.length < lines.length) box.appendChild(document.createElement("div"));
+  const cam = Array.from(game.camera());
+  const [w, h] = [innerWidth, innerHeight];
+  Array.from(box.children as HTMLCollectionOf<HTMLElement>).forEach((el, i) => {
+    const l = lines[i]?.split("|").map(Number);
+    const at = l && project(cam, l[0], l[1], l[2], w, h);
+    el.hidden = !at;
+    if (!l || !at) return;
+    el.textContent = String(l[3]);
+    el.className = l[4] ? "num head" : "num";
+    el.style.transform = `translate(${at[0].toFixed(0)}px, ${at[1].toFixed(0)}px) scale(${(l[5] < 0.08 ? 1.35 : 1).toFixed(2)})`;
+    el.style.opacity = String(Math.min(1, (0.9 - l[5]) / 0.3));
+  });
+}
+
 function drawBreach(game: Game) {
   const b = Array.from(game.breach());
   const on = b[0] === 1;
@@ -662,6 +681,7 @@ function drawHud(game: Game) {
   if (performance.now() > noticeUntil) notice.style.opacity = "0";
   drawRadar(game);
   drawBreach(game);
+  drawNumbers(game);
   drawKit(game, mode === 3);
   $("#score .us").textContent = String(us);
   $("#score .them").textContent = String(them);
