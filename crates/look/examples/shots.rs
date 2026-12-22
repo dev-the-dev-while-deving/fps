@@ -319,11 +319,26 @@ fn main() {
                 ..Default::default()
             },
         ];
+        // HERO_TEAMS=1: the side figures on the other team, to see both colours. HD=1: the game's high look.
+        let mut figures = figures;
+        if std::env::var("HERO_TEAMS").is_ok() {
+            figures[1].team = 1;
+            figures[2].team = 1;
+        }
         let v = View { eye: Vec3::ZERO, time: 2.0, figures, no_gun: true, ..Default::default() };
-        let mut scene = look.scene(&v, day_atmo);
+        let (style, atmo) = if std::env::var("HD").is_ok() {
+            let mut hd = Look::style_hd();
+            hd.sun_elevation_deg = 20.0;
+            hd.ambient = 0.62;
+            hd.fog_density = 0.006;
+            (hd, Look::style().1)
+        } else {
+            (day_style.clone(), day_atmo)
+        };
+        let mut scene = look.scene(&v, atmo);
         scene.camera = Camera { eye: Vec3::new(15.2, 0.6, 1.25), target: Vec3::new(20.0, 0.25, 1.05), near: 0.1, far: 700.0, fov_scale: 0.62, roll: 0.0 };
-        gpu.render(1440, 900, &scene, &day_style);
-        let (px, _) = gpu.render(1440, 900, &scene, &day_style);
+        gpu.render(1440, 900, &scene, &style);
+        let (px, _) = gpu.render(1440, 900, &scene, &style);
         image::save_buffer(out.join("hero.png"), &px, 1440, 900, image::ExtendedColorType::Rgba8).unwrap();
         return;
     }

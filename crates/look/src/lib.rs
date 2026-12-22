@@ -68,23 +68,39 @@ pub struct Character {
     /// Materials that take the team colour and glow (visors, trim), and ones that take a dark shade of it.
     pub accent: &'static [&'static str],
     pub shade: &'static [&'static str],
+    /// The stylised look's big shapes: armour and jackets in a bold team colour, and panels in clean off-white.
+    pub primary: &'static [&'static str],
+    pub light: &'static [&'static str],
 }
 
 pub const CHARACTERS: [Character; 4] = [
-    Character { name: "Swat", glb: include_bytes!("../../../assets/models/Swat.glb"), accent: &["Visor"], shade: &[] },
-    Character { name: "Soldier", glb: include_bytes!("../../../assets/models/Soldier.glb"), accent: &["Grey"], shade: &["Swat"] },
-    Character { name: "Spacesuit", glb: include_bytes!("../../../assets/models/Spacesuit.glb"), accent: &["SciFi_Light_Accent"], shade: &["SciFi_Main"] },
-    Character { name: "SciFi", glb: include_bytes!("../../../assets/models/SciFi.glb"), accent: &["LightBlue"], shade: &["Blue"] },
+    Character { name: "Swat", glb: include_bytes!("../../../assets/models/Swat.glb"), accent: &["Visor"], shade: &["Swat_Black"], primary: &["Swat"], light: &[] },
+    Character { name: "Soldier", glb: include_bytes!("../../../assets/models/Soldier.glb"), accent: &[], shade: &["Black"], primary: &["Swat"], light: &["Grey"] },
+    Character {
+        name: "Spacesuit",
+        glb: include_bytes!("../../../assets/models/Spacesuit.glb"),
+        accent: &["SciFi_Light_Accent"],
+        shade: &["SciFi_MainDark", "Grey"],
+        primary: &["SciFi_Main"],
+        light: &["SciFi_Light"],
+    },
+    Character { name: "SciFi", glb: include_bytes!("../../../assets/models/SciFi.glb"), accent: &["LightBlue"], shade: &["Black"], primary: &["Blue"], light: &["Metal"] },
 ];
 
 /// A character in a team's colours, animated with the operative's clips.
 pub fn character(c: &Character, team: usize, anim: &Model) -> Result<Model, String> {
     let t = TEAM_COLOURS[team.min(1)];
+    // Stylised, in the manner of hero shooters: a few clean blocks of bold colour that read at a distance (the
+    // team's on the armour, off-white panels, charcoal under-suit), lit trim in the team colour.
     let recolour = |name: &str, col: [f32; 3]| {
         if c.accent.contains(&name) {
             t
+        } else if c.primary.contains(&name) {
+            [t[0] * 0.72 + 0.04, t[1] * 0.72 + 0.04, t[2] * 0.72 + 0.04]
+        } else if c.light.contains(&name) {
+            [0.78, 0.77, 0.74]
         } else if c.shade.contains(&name) {
-            [t[0] * 0.22 + col[0], t[1] * 0.22 + col[1], t[2] * 0.22 + col[2]]
+            [0.07 + t[0] * 0.05, 0.07 + t[1] * 0.05, 0.08 + t[2] * 0.05]
         } else {
             // The kit's colours are dark for this light: lift them a little.
             [col[0] * 1.6 + 0.02, col[1] * 1.6 + 0.02, col[2] * 1.6 + 0.02]
