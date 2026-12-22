@@ -302,3 +302,10 @@ section.panel { padding: 36px 40px; background: linear-gradient(90deg, #0d0f1af2
 #blind { position: fixed; inset: 0; background: radial-gradient(circle, #fff 0%, #fff6e8 60%, #ffe2c0 100%); opacity: 0; pointer-events: none; transition: opacity .08s; }
 .card.op { text-align: left; cursor: pointer; font: inherit; color: inherit; }
 .card.op.on { border-color: #ffb070; box-shadow: 0 0 0 1px #ffb070 inset, 0 0 18px rgba(255, 176, 112, .25); }
+
+/* Damage numbers over whoever you hit. */
+#numbers { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+#numbers .num { position: absolute; left: 0; top: 0; margin: -12px 0 0 -16px; width: 32px; text-align: center;
+  font: 700 17px "Chakra Petch", sans-serif; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .9);
+  transition: transform .06s linear; }
+#numbers .num.head { color: #ffb070; font-size: 20px; text-shadow: 0 0 8px rgba(255, 176, 112, .6), 0 1px 3px #000; }

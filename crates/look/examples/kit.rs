@@ -23,7 +23,7 @@ fn main() {
         clouds: vec![(Vec3::new(64.0, -15.5, 1.4), 12.0)],
         walls: vec![(Aabb::new(Vec3::new(59.8, -26.0, 0.0), Vec3::new(60.2, -21.0, 3.2)), 0, 10.0)],
         darts: vec![(Vec3::new(70.0, -21.0, 0.05), 0)],
-        figures: vec![Figure { team: 1, at: Vec3::new(70.0, -22.5, 0.0), yaw: 3.0, body: 2, clip: "Idle_Gun_Shoot", time: 0.1, hold: false, weapon: 1, lean: 0.0 }],
+        figures: vec![Figure { team: 1, at: Vec3::new(70.0, -22.5, 0.0), yaw: 3.0, body: 2, clip: "Idle_Gun_Shoot", time: 0.1, hold: false, weapon: 1, lean: 0.0, ..Default::default() }],
         ..Default::default()
     };
     let scene = look.scene(&v, atmo);

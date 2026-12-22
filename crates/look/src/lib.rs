@@ -6,12 +6,11 @@ mod maps;
 pub mod model;
 pub mod physics;
 
-use apex_render::{
-    atmosphere, street, Atmosphere, Camera, Conditions, DrawItem, MeshId, Renderer, Scene, StyleDials, Weather,
-};
+use apex_render::{atmosphere, street, Atmosphere, Camera, Conditions, DrawItem, MeshId, Renderer, Scene, StyleDials, Weather};
 use glam::{Mat4, Quat, Vec3};
 pub use map::Map;
-pub use model::Model;
+pub mod gait;
+pub use model::{Adjust, Layer, Model};
 
 pub const OPERATIVE_GLB: &[u8] = include_bytes!("../../../assets/models/operative.glb");
 /// The five guns, in the game's weapon order (see `afterglow_game::combat::WEAPONS`), with how long each is
@@ -29,7 +28,7 @@ pub const GUNS: [(&[u8], f32, bool); 8] = [
     (include_bytes!("../../../assets/models/AR_4.glb"), 0.8, true),
     (include_bytes!("../../../assets/models/Sniper_2.glb"), 0.9, false),
     (include_bytes!("../../../assets/models/Pistol_3.glb"), 0.36, false),
-]; 
+];
 /// Cyberpunk Game Kit props by name, for [`map::Prop::kind`].
 pub const PROPS: [(&str, &[u8]); 5] = [
     ("AC", include_bytes!("../../../assets/models/AC.glb")),
@@ -94,6 +93,7 @@ pub fn character(c: &Character, team: usize, anim: &Model) -> Result<Model, Stri
     let mut m = Model::from_glb_with(c.glb, &recolour, &[], c.accent)?;
     m.borrow_clips(anim);
     m.borrow_clips_named(moves(), &|n| ual_bone(n));
+    m.borrow_clips_named(moves2(), &|n| ual_bone(n));
     Ok(m)
 }
 
@@ -104,6 +104,14 @@ pub const MOVES_GLB: &[u8] = include_bytes!("../../../assets/models/UAL1_moves.g
 fn moves() -> &'static Model {
     static M: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
     M.get_or_init(|| Model::from_glb(MOVES_GLB).expect("UAL1_moves.glb loads"))
+}
+
+/// Slides, climbs and knockbacks from the second Universal Animation Library (CC0), cut down the same way.
+pub const MOVES2_GLB: &[u8] = include_bytes!("../../../assets/models/UAL2_moves.glb");
+
+fn moves2() -> &'static Model {
+    static M: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
+    M.get_or_init(|| Model::from_glb(MOVES2_GLB).expect("UAL2_moves.glb loads"))
 }
 
 /// The Universal Animation Library's bone for each of the modular characters' bones.
@@ -146,8 +154,12 @@ pub struct Rig {
     /// For a ragdoll: each part's start and end node (see [`physics::PARTS`]), and the part each node moves with.
     parts: Option<[(usize, usize); 11]>,
     part_of: Vec<usize>,
-    /// The bone the upper body leans from.
+    /// The bone the upper body leans from, and the hips (the legs turn with them).
     spine: Option<usize>,
+    hips: Option<usize>,
+    /// Pieces that move with a forearm (drawn alone as first-person arms), and where the eyes are at rest.
+    arm_piece: Vec<bool>,
+    eye: Vec3,
 }
 
 impl Rig {
@@ -164,10 +176,8 @@ impl Rig {
             _ => None,
         };
         // A head without an end bone ends at itself (its capsule is then stretched up from the neck).
-        let found: Option<Vec<(usize, usize)>> = physics::PARTS
-            .iter()
-            .map(|p| model.node(p.1).zip(model.node(p.2).or_else(|| (p.2 == "Head_end").then(|| model.node("Head")).flatten())))
-            .collect();
+        let found: Option<Vec<(usize, usize)>> =
+            physics::PARTS.iter().map(|p| model.node(p.1).zip(model.node(p.2).or_else(|| (p.2 == "Head_end").then(|| model.node("Head")).flatten()))).collect();
         let parts = found.map(|v| std::array::from_fn(|i| v[i]));
         let part_of = (0..model.node_count())
             .map(|i| {
@@ -188,23 +198,95 @@ impl Rig {
                 0
             })
             .collect();
-        Self { model, meshes, weapon, off_arm, gun_arm, parts, part_of, spine }
+        let hips = ["Hips", "pelvis"].iter().find_map(|n| model.node(n));
+        // Forearms and hands: the upper arms (and their shoulder armour) would crowd the bottom of the view.
+        let shoulders: Vec<usize> = off_arm.iter().chain(gun_arm.iter()).map(|a| a[1]).collect();
+        let arm_piece = model
+            .pieces
+            .iter()
+            .map(|p| {
+                let mut n = p.bone.map(|b| b.0);
+                while let Some(k) = n {
+                    if shoulders.contains(&k) {
+                        return true;
+                    }
+                    n = model.parent(k);
+                }
+                false
+            })
+            .collect();
+        let eye = model
+            .node("Head")
+            .map(|h| model.pose_with(None, 0.0, &[h]).1[0].w_axis.truncate() + Vec3::new(0.1, 0.0, 0.08))
+            .unwrap_or(Vec3::new(0.1, 0.0, 1.62));
+        Self { model, meshes, weapon, off_arm, gun_arm, parts, part_of, spine, hips, arm_piece, eye }
     }
 
-    fn clip_time(&self, clip: Option<usize>, time: f32, hold: bool) -> f32 {
-        match (hold, clip.and_then(|c| self.model.clips.get(c))) {
-            (true, Some(c)) => time.min(c.duration - 1e-3),
-            _ => time,
+    /// Draw items for this model's arms alone, seen from its own eyes at `eye` looking along `look`, holding a gun
+    /// whose grip hand frame is `hand` (as [`model::held_frame`] gives it) with the other hand at `off` (both in
+    /// the world): the player's own arms on their gun.
+    pub fn arm_items(&self, eye: Vec3, look: Quat, hand: Mat4, off: Vec3, out: &mut Vec<DrawItem>) {
+        let (Some(gun_arm), Some(off_arm), Some(weapon)) = (self.gun_arm, self.off_arm, self.weapon) else {
+            return;
+        };
+        // A first-person view brings the shoulders forward and in a little and draws the arms a touch small, as
+        // games do, so the hands reach a gun held where it looks right on screen.
+        let at_eye = self.eye + Vec3::new(-FP_SHOULDERS.0, FP_SHOULDERS.1, FP_SHOULDERS.2);
+        let place = Mat4::from_rotation_translation(look, eye) * Mat4::from_scale(Vec3::splat(FP_SCALE)) * Mat4::from_translation(-at_eye);
+        let back = place.inverse();
+        let turn = look.inverse();
+        // From the rest pose, square to the view.
+        let layers = [Layer::new(None, 0.0, 0.0)];
+        // The gun hand turned so its gun bone sits as the drawn gun does; the other hand its mirror image, a hand
+        // on a fore grip.
+        let held = turn * hand.to_scale_rotation_translation().1;
+        let gun_turn = held * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let rest = self.model.turns(&[Layer::new(None, 0.0, 0.0)]);
+        let mirror = |q: Quat| Quat::from_xyzw(-q.x, q.y, -q.z, q.w);
+        let (hr, hl) = (rest[gun_arm[2]], rest[off_arm[2]]);
+        let fix = mirror(hr).inverse() * hl;
+        let gun_reach = model::Reach {
+            arm: gun_arm,
+            target: back.transform_point3(hand.w_axis.truncate()),
+            pole: Vec3::new(-0.3, -1.0, -1.0),
+            orient: Some((weapon, gun_turn)),
+        };
+        let off_turn = mirror(gun_turn * self.weapon_in_hand(&layers, gun_arm[2], weapon).inverse()) * fix;
+        let off_reach =
+            model::Reach { arm: off_arm, target: back.transform_point3(off), pole: Vec3::new(-0.3, 1.0, -1.0), orient: Some((off_arm[2], off_turn)) };
+        let (pieces, frames) = self.model.pose_reaching_with(&layers, &[gun_reach, off_reach], &[weapon, gun_arm[2], off_arm[2], off_arm[0], gun_arm[0]]);
+        for (((m, mesh), piece), arm) in pieces.into_iter().zip(&self.meshes).zip(&self.model.pieces).zip(&self.arm_piece) {
+            if *arm {
+                let color = if piece.glow { [1.0, 1.0, 1.0, 0.45] } else { SUIT_FINISH };
+                out.push(DrawItem { mesh: *mesh, model: place * m, color });
+            }
         }
     }
 
-    /// Where this model's ragdoll parts are, placed at `at` facing `yaw` in `clip` at `time`.
-    pub fn ragdoll_start(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool) -> Option<[physics::PartStart; 11]> {
+    /// How a gun bone is turned relative to the hand that holds it.
+    fn weapon_in_hand(&self, layers: &[Layer], hand: usize, weapon: usize) -> Quat {
+        let t = self.model.turns(layers);
+        t[hand].inverse() * t[weapon]
+    }
+
+    /// The layers with a clip that plays once (dying) stopped on its last frame instead of looping.
+    fn held_layers(&self, layers: &[Layer], hold: bool) -> Vec<Layer> {
+        layers
+            .iter()
+            .map(|l| match (hold, l.clip.and_then(|c| self.model.clips.get(c))) {
+                (true, Some(c)) => Layer { time: l.time.min(c.duration - 1e-3), ..*l },
+                _ => *l,
+            })
+            .collect()
+    }
+
+    /// Where this model's ragdoll parts are, placed at `at` facing `yaw` in the blend `layers`.
+    pub fn ragdoll_start(&self, at: Vec3, yaw: f32, layers: &[Layer], hold: bool) -> Option<[physics::PartStart; 11]> {
         let parts = self.parts?;
-        let time = self.clip_time(clip, time, hold);
+        let layers = self.held_layers(layers, hold);
         let place = Mat4::from_rotation_translation(Quat::from_rotation_z(yaw), at);
         let nodes: Vec<usize> = parts.iter().flat_map(|&(a, b)| [a, b]).collect();
-        let (_, frames) = self.model.pose_with(clip, time, &nodes);
+        let (_, frames) = self.model.pose_blend(&layers, &nodes);
         Some(std::array::from_fn(|i| {
             let (fa, fb) = (place * frames[2 * i], place * frames[2 * i + 1]);
             let a = fa.w_axis.truncate();
@@ -223,11 +305,11 @@ impl Rig {
 
     /// Draw items for this model lying as a ragdoll: posed as it was when it fell (`clip` at `time`), each part
     /// then moved by `moves` (see [`physics::Physics::ragdoll_moves`]). Returns where its gun went.
-    pub fn ragdoll_items(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool, moves: &[Mat4; 11], out: &mut Vec<DrawItem>) -> Option<Mat4> {
-        let time = self.clip_time(clip, time, hold);
+    pub fn ragdoll_items(&self, at: Vec3, yaw: f32, layers: &[Layer], hold: bool, moves: &[Mat4; 11], out: &mut Vec<DrawItem>) -> Option<Mat4> {
+        let layers = self.held_layers(layers, hold);
         let place = Mat4::from_rotation_translation(Quat::from_rotation_z(yaw), at);
         let nodes: Vec<usize> = self.weapon.into_iter().collect();
-        let (pieces, held) = self.model.pose_with(clip, time, &nodes);
+        let (pieces, held) = self.model.pose_blend(&layers, &nodes);
         for ((m, mesh), piece) in pieces.into_iter().zip(&self.meshes).zip(&self.model.pieces) {
             let part = piece.bone.map_or(0, |(b, _)| self.part_of.get(b).copied().unwrap_or(0));
             let color = if piece.glow { [1.0, 1.0, 1.0, 0.45] } else { SUIT_FINISH };
@@ -240,26 +322,44 @@ impl Rig {
     /// Draw items for this model placed at `at` facing `yaw`, playing `clip` at `time`. Returns where a held
     /// gun goes (barrel along +x, up +z), if the model has a hand for one. With `grip` (a point in that frame, and
     /// for a long gun how far ahead of the shoulder the gun hand goes) the other hand holds the gun there too.
-    pub fn items(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool, grip: Option<(Vec3, Option<f32>)>, out: &mut Vec<DrawItem>) -> Option<Mat4> {
-        self.items_leaning(at, yaw, clip, time, hold, grip, 0.0, out)
+    #[allow(clippy::too_many_arguments)]
+    pub fn items(
+        &self,
+        at: Vec3,
+        yaw: f32,
+        clip: Option<usize>,
+        time: f32,
+        hold: bool,
+        grip: Option<(Vec3, Option<f32>)>,
+        out: &mut Vec<DrawItem>,
+    ) -> Option<Mat4> {
+        self.items_posed(at, yaw, &[Layer::new(clip, time, 1.0)], hold, grip, Adjust::default(), out)
     }
 
-    /// [`Rig::items`] with the upper body leant over by `lean` (-1 left to 1 right).
+    /// [`Rig::items`] for a blend of clips, with the body turned and tipped by `adjust`.
     #[allow(clippy::too_many_arguments)]
-    pub fn items_leaning(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool, grip: Option<(Vec3, Option<f32>)>, lean: f32, out: &mut Vec<DrawItem>) -> Option<Mat4> {
-        // A clip that plays once (dying) stops on its last frame instead of looping.
-        let time = self.clip_time(clip, time, hold);
+    pub fn items_posed(
+        &self,
+        at: Vec3,
+        yaw: f32,
+        layers: &[Layer],
+        hold: bool,
+        grip: Option<(Vec3, Option<f32>)>,
+        adjust: Adjust,
+        out: &mut Vec<DrawItem>,
+    ) -> Option<Mat4> {
+        let layers = self.held_layers(layers, hold);
         // The kit's characters face +x once turned into game axes, the same way the game's yaw 0 faces.
         let place = Mat4::from_rotation_translation(Quat::from_rotation_z(yaw), at);
         let (pieces, held) = match (self.weapon, self.off_arm, grip) {
             (Some(w), Some(arm), Some((grip, ahead))) if !hold => {
                 let shoulder = self.gun_arm.zip(ahead);
-                let (pieces, held) = self.model.pose_two_hands(clip, time, w, arm, grip, shoulder, self.spine.map(|sp| (sp, -lean * LEAN_ROLL)));
+                let (pieces, held) = self.model.pose_two_hands(&layers, w, arm, grip, shoulder, self.spine.map(|sp| (sp, self.hips, adjust)));
                 (pieces, Some(held))
             }
             _ => {
                 let nodes: Vec<usize> = self.weapon.into_iter().collect();
-                let (pieces, held) = self.model.pose_with(clip, time, &nodes);
+                let (pieces, held) = self.model.pose_blend(&layers, &nodes);
                 // The bone carries the armature's scale: keep only where it is and which way it points.
                 (pieces, held.first().map(|&m| model::held_frame(m)))
             }
@@ -289,6 +389,11 @@ fn refinish(mesh: &mut apex_render::mesh::MeshData) {
 }
 
 /// Guns are drawn as glossy enamel (the renderer's clear-coat material) so they catch the sun and the neon.
+/// How far first-person shoulders sit ahead of, left of and above where the body's own would be, metres.
+const FP_SHOULDERS: (f32, f32, f32) = (0.42, 0.06, -0.02);
+/// How big first-person arms are drawn.
+const FP_SCALE: f32 = 1.0;
+
 /// How far a full lean rolls the upper body, radians.
 pub const LEAN_ROLL: f32 = 0.42;
 
@@ -297,7 +402,7 @@ const GUN_FINISH: [f32; 4] = [1.0, 1.0, 1.0, 4.0];
 const SUIT_FINISH: [f32; 4] = [1.0, 1.0, 1.0, 4.0];
 
 /// Another player as the renderer needs them.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Figure {
     pub team: usize,
     /// Feet.
@@ -314,6 +419,27 @@ pub struct Figure {
     pub weapon: usize,
     /// How far over they lean, -1 (left) to 1 (right).
     pub lean: f32,
+    /// Other clips blended in (name, time, weight); `clip` takes what weight is left of 1.
+    pub blend: [(&'static str, f32, f32); 8],
+    /// The legs turned towards where they run (radians left of the aim), the aim's pitch, and a hit's flinch.
+    pub hips_yaw: f32,
+    pub pitch: f32,
+    pub flinch: f32,
+}
+
+impl Figure {
+    /// The figure's clips as layers of `model`.
+    pub fn layers(&self, model: &Model) -> Vec<Layer> {
+        let rest: f32 = self.blend.iter().map(|b| b.2.max(0.0)).sum();
+        let mut v = vec![Layer::new(model.clip(self.clip), self.time, (1.0 - rest).max(0.0))];
+        v.extend(self.blend.iter().filter(|b| b.2 > 1e-3).map(|b| Layer::new(model.clip(b.0), b.1, b.2)));
+        v
+    }
+
+    /// The turns laid over its clips.
+    pub fn adjust(&self) -> Adjust {
+        Adjust { hips_yaw: self.hips_yaw, pitch: self.pitch, roll: -self.lean * LEAN_ROLL, flinch: self.flinch }
+    }
 }
 
 /// A short-lived effect of the fighting, `age` seconds old.
@@ -394,6 +520,8 @@ pub struct View {
     pub walls: Vec<(afterglow_game::Aabb, usize, f32)>,
     pub darts: Vec<(Vec3, usize)>,
     pub throws: Vec<Vec3>,
+    /// The viewer's own body (a [`CHARACTERS`] index) and team, for their arms on the gun.
+    pub arms: Option<(usize, usize)>,
 }
 
 /// Everything loaded for drawing a match.
@@ -417,7 +545,7 @@ impl Look {
     /// Where figure `f`'s ragdoll parts are as it stands now.
     pub fn ragdoll_start(&self, f: &Figure) -> Option<[physics::PartStart; 11]> {
         let rig = &self.characters[f.body % self.characters.len()][f.team.min(1)];
-        rig.ragdoll_start(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold)
+        rig.ragdoll_start(f.at, f.yaw, &f.layers(&rig.model), f.hold)
     }
 
     /// Load everything and build the map called `map` (one of [`map::MAPS`]).
@@ -426,10 +554,7 @@ impl Look {
         let anim = operative(0)?;
         let mut characters = Vec::new();
         for c in &CHARACTERS {
-            characters.push([
-                Rig::upload(r, device, character(c, 0, &anim)?),
-                Rig::upload(r, device, character(c, 1, &anim)?),
-            ]);
+            characters.push([Rig::upload(r, device, character(c, 0, &anim)?), Rig::upload(r, device, character(c, 1, &anim)?)]);
         }
         let mut guns = Vec::new();
         let mut gun_tops = Vec::new();
@@ -481,10 +606,7 @@ impl Look {
 
     /// The look at another hour, for checking how the light changes.
     pub fn style_at(hour: f32) -> (StyleDials, Atmosphere) {
-        let (mut s, a) = atmosphere::apply(
-            &StyleDials::preset("sunset").unwrap_or_default(),
-            &Conditions::new(Some(hour), Weather::Clear),
-        );
+        let (mut s, a) = atmosphere::apply(&StyleDials::preset("sunset").unwrap_or_default(), &Conditions::new(Some(hour), Weather::Clear));
         s.fov_deg = 74.0;
         if (5.0..8.0).contains(&hour) {
             // Dawn: let the low sun look down the avenue (it runs along x) rather than across it, a little higher
@@ -520,7 +642,7 @@ impl Look {
         for f in &v.figures {
             let rig = &self.characters[f.body % self.characters.len()][f.team.min(1)];
             let w = f.weapon.min(self.guns.len() - 1);
-            if let Some(hand) = rig.items_leaning(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, Some(off_hand(w)), f.lean, &mut items) {
+            if let Some(hand) = rig.items_posed(f.at, f.yaw, &f.layers(&rig.model), f.hold, Some(off_hand(w)), f.adjust(), &mut items) {
                 let gun = hand * HAND_TO_GUN;
                 let (mesh, fix) = self.guns[w];
                 items.push(DrawItem { mesh, model: gun * fix, color: GUN_FINISH });
@@ -530,7 +652,7 @@ impl Look {
         for (f, moves) in &v.ragdolls {
             let rig = &self.characters[f.body % self.characters.len()][f.team.min(1)];
             let w = f.weapon.min(self.guns.len() - 1);
-            if let Some(held) = rig.ragdoll_items(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, moves, &mut items) {
+            if let Some(held) = rig.ragdoll_items(f.at, f.yaw, &f.layers(&rig.model), f.hold, moves, &mut items) {
                 let (mesh, fix) = self.guns[w];
                 items.push(DrawItem { mesh, model: held * HAND_TO_GUN * fix, color: GUN_FINISH });
             }
@@ -572,6 +694,18 @@ impl Look {
         if !v.no_gun {
             let (mesh, fix) = self.guns[wi];
             items.push(DrawItem { mesh, model: grip * fix, color: GUN_FINISH });
+            if let Some((body, team)) = v.arms {
+                // The hands: the grip hand where a third-person figure's would be on this gun, the other on its
+                // front grip (or cupping the pistol hand). Hidden behind a full scope.
+                let rig = &self.characters[body % self.characters.len()][team.min(1)];
+                let hand = grip * HAND_TO_GUN.inverse();
+                let len = GUNS[wi].1;
+                let near = if len < 0.45 { off_hand(wi).0 } else { HAND_TO_GUN.transform_point3(Vec3::new(len * 0.13, 0.0, -0.035)) };
+                let off = hand.transform_point3(near);
+                if v.zoom < 2.5 || aim < 0.9 {
+                    rig.arm_items(eye, look, hand, off, &mut items);
+                }
+            }
             if v.optic == 1 || v.optic == 2 {
                 sight_items(self.boxes, grip, self.gun_tops[wi], GUNS[wi].1, v.optic, &mut items);
             }
@@ -659,7 +793,11 @@ impl Look {
                         let size = 0.9 * fade + 0.15;
                         items.push(DrawItem {
                             mesh: self.boxes,
-                            model: Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_z(a * 3.0), at + Vec3::new(a.cos() * r, a.sin() * r, 0.4 + 1.2 * fade)),
+                            model: Mat4::from_scale_rotation_translation(
+                                Vec3::splat(size),
+                                Quat::from_rotation_z(a * 3.0),
+                                at + Vec3::new(a.cos() * r, a.sin() * r, 0.4 + 1.2 * fade),
+                            ),
                             color: [1.0, 0.55 + 0.3 * fade, 0.2, 0.0],
                         });
                     }
@@ -677,26 +815,50 @@ impl Look {
                 let dash = if n % 2 == 0 { 0.75 } else { 0.35 };
                 items.push(DrawItem {
                     mesh: self.boxes,
-                    model: Mat4::from_scale_rotation_translation(Vec3::new(r * 0.17 * dash, 0.09, 0.025), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2), p),
+                    model: Mat4::from_scale_rotation_translation(
+                        Vec3::new(r * 0.17 * dash, 0.09, 0.025),
+                        Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2),
+                        p,
+                    ),
                     color: [col[0] * 0.9, col[1] * 0.9, col[2] * 0.9, 0.0],
                 });
             }
             // A post with a lit cap: one for A, two for B, so the sites read apart at a glance.
             for post in 0..=k {
                 let p = c + Vec3::new(0.0, (post as f32 - k as f32 * 0.5) * 0.5, 0.0) + Vec3::new(r * 0.92, 0.0, 0.0);
-                items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.12, 0.12, 1.4), Quat::IDENTITY, p + Vec3::Z * 0.7), color: [0.12, 0.12, 0.14, 1.0] });
-                items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.16, 0.16, 0.18), Quat::IDENTITY, p + Vec3::Z * 1.45), color: col });
+                items.push(DrawItem {
+                    mesh: self.boxes,
+                    model: Mat4::from_scale_rotation_translation(Vec3::new(0.12, 0.12, 1.4), Quat::IDENTITY, p + Vec3::Z * 0.7),
+                    color: [0.12, 0.12, 0.14, 1.0],
+                });
+                items.push(DrawItem {
+                    mesh: self.boxes,
+                    model: Mat4::from_scale_rotation_translation(Vec3::new(0.16, 0.16, 0.18), Quat::IDENTITY, p + Vec3::Z * 1.45),
+                    color: col,
+                });
             }
         }
         if let Some((at, planted, left)) = v.charge {
             // The charge: a squat dark case with a light strip that blinks, faster as the fuse runs down.
             let rate = if planted { 1.2 + 9.0 * (1.0 - (left / 40.0).clamp(0.0, 1.0)) } else { 0.8 };
             let on = (v.time * rate * std::f32::consts::TAU).sin() > 0.0;
-            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.42, 0.3, 0.2), Quat::from_rotation_z(0.4), at + Vec3::Z * 0.1), color: [0.1, 0.1, 0.12, 4.0] });
+            items.push(DrawItem {
+                mesh: self.boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::new(0.42, 0.3, 0.2), Quat::from_rotation_z(0.4), at + Vec3::Z * 0.1),
+                color: [0.1, 0.1, 0.12, 4.0],
+            });
             let glow = if on { [1.0, 0.25, 0.2, 0.0] } else { [0.3, 0.06, 0.05, 0.0] };
-            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.3, 0.06, 0.03), Quat::from_rotation_z(0.4), at + Vec3::Z * 0.215), color: glow });
+            items.push(DrawItem {
+                mesh: self.boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::new(0.3, 0.06, 0.03), Quat::from_rotation_z(0.4), at + Vec3::Z * 0.215),
+                color: glow,
+            });
             if planted && on {
-                items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.05, 0.05, 2.5), Quat::IDENTITY, at + Vec3::Z * 1.4), color: [1.0, 0.3, 0.2, 0.0] });
+                items.push(DrawItem {
+                    mesh: self.boxes,
+                    model: Mat4::from_scale_rotation_translation(Vec3::new(0.05, 0.05, 2.5), Quat::IDENTITY, at + Vec3::Z * 1.4),
+                    color: [1.0, 0.3, 0.2, 0.0],
+                });
             }
         }
         // Smoke: a dense cluster of slowly turning puffs that grows in, then thins out at the end.
@@ -728,7 +890,11 @@ impl Look {
             let mid = (b.min + b.max) * 0.5;
             let col = if side == 0 { [0.3, 0.9, 1.0, 0.0] } else { [1.0, 0.3, 0.6, 0.0] };
             let on = left > 1.5 || (v.time * 18.0).sin() > -0.3;
-            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, mid), color: [col[0] * 0.22, col[1] * 0.22, col[2] * 0.22, 4.0] });
+            items.push(DrawItem {
+                mesh: self.boxes,
+                model: Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, mid),
+                color: [col[0] * 0.22, col[1] * 0.22, col[2] * 0.22, 4.0],
+            });
             if on {
                 let long = if size.x > size.y { Vec3::new(size.x + 0.04, 0.06, 0.06) } else { Vec3::new(0.06, size.y + 0.04, 0.06) };
                 for t in [0.02f32, 0.35, 0.65, 0.98] {
@@ -740,16 +906,28 @@ impl Look {
                 }
                 let ends = if size.x > size.y { Vec3::new(size.x * 0.5, 0.0, 0.0) } else { Vec3::new(0.0, size.y * 0.5, 0.0) };
                 for e in [ends, -ends] {
-                    items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.1, 0.1, size.z), Quat::IDENTITY, mid + e), color: col });
+                    items.push(DrawItem {
+                        mesh: self.boxes,
+                        model: Mat4::from_scale_rotation_translation(Vec3::new(0.1, 0.1, size.z), Quat::IDENTITY, mid + e),
+                        color: col,
+                    });
                 }
             }
         }
         // Recon darts: a spike with a pulsing light, and a ring sweeping out over what it can see.
         for &(at, side) in &v.darts {
             let col = if side == 0 { [0.3, 0.9, 1.0, 0.0] } else { [1.0, 0.3, 0.6, 0.0] };
-            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.08, 0.08, 0.35), Quat::IDENTITY, at), color: [0.1, 0.1, 0.12, 4.0] });
+            items.push(DrawItem {
+                mesh: self.boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::new(0.08, 0.08, 0.35), Quat::IDENTITY, at),
+                color: [0.1, 0.1, 0.12, 4.0],
+            });
             let pulse = (v.time * 3.0).fract();
-            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::splat(0.1 + 0.05 * (1.0 - pulse)), Quat::IDENTITY, at + Vec3::Z * 0.2), color: col });
+            items.push(DrawItem {
+                mesh: self.boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::splat(0.1 + 0.05 * (1.0 - pulse)), Quat::IDENTITY, at + Vec3::Z * 0.2),
+                color: col,
+            });
             let r = 1.0 + pulse * (afterglow_game::combat::DART_RADIUS - 1.0);
             for n in 0..32 {
                 let a = n as f32 / 32.0 * std::f32::consts::TAU;
@@ -762,7 +940,11 @@ impl Look {
             }
         }
         for &at in &v.throws {
-            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::splat(0.12), Quat::from_rotation_z(v.time * 9.0), at), color: [1.0, 0.85, 0.6, 0.0] });
+            items.push(DrawItem {
+                mesh: self.boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::splat(0.12), Quat::from_rotation_z(v.time * 9.0), at),
+                color: [1.0, 0.85, 0.6, 0.0],
+            });
         }
         // Sun-strikes coming down: a beam from the sky that narrows onto a ring on the ground.
         for &(at, left) in &v.strikes {
@@ -787,7 +969,11 @@ impl Look {
             let (mesh, fix) = self.drone;
             let m = Mat4::from_rotation_translation(Quat::from_rotation_z(v.time * 0.6), at) * fix;
             items.push(DrawItem { mesh, model: m, color: [1.0; 4] });
-            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::splat(0.25), Quat::IDENTITY, at - Vec3::Z * 0.5), color: [1.0, 0.3, 0.3, 0.0] });
+            items.push(DrawItem {
+                mesh: self.boxes,
+                model: Mat4::from_scale_rotation_translation(Vec3::splat(0.25), Quat::IDENTITY, at - Vec3::Z * 0.5),
+                color: [1.0, 0.3, 0.3, 0.0],
+            });
         }
 
         street::lamp_items(&self.map.lamps, eye, 400.0, atmo.street, self.boxes, &mut items);
@@ -854,11 +1040,7 @@ fn flash(mesh: MeshId, at: Vec3, size: f32, spin: f32, out: &mut Vec<DrawItem>) 
     let color = [1.0, 0.85, 0.5, 0.0];
     for k in 0..2 {
         let rot = Quat::from_rotation_z(spin * 13.0 + k as f32 * 1.57) * Quat::from_rotation_x(spin * 7.0);
-        out.push(DrawItem {
-            mesh,
-            model: Mat4::from_scale_rotation_translation(Vec3::new(size, size * 0.3, size * 0.3), rot, at),
-            color,
-        });
+        out.push(DrawItem { mesh, model: Mat4::from_scale_rotation_translation(Vec3::new(size, size * 0.3, size * 0.3), rot, at), color });
     }
 }
 

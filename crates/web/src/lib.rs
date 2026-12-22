@@ -11,11 +11,12 @@
 use afterglow_game::combat::{is_pistol, recoil, ChargeAt, Controls, Event, Match, Mode, Phase, PRICES, WEAPONS};
 use afterglow_game::net::Snapshot;
 use afterglow_game::Input;
+use afterglow_look::gait::Gait;
 use afterglow_look::physics::{Physics, CHEST, HEAD};
 use afterglow_look::{map, Effect, Figure, Look, View, BLAST_LIFE, FLASH_LIFE, IMPACT_LIFE, MARK_LIFE, SHELL_LIFE, STRIKE_RING, TRACER_LIFE};
-use apex_render::StyleDials;
 #[cfg(target_arch = "wasm32")]
 use apex_render::Renderer;
+use apex_render::StyleDials;
 use glam::Vec3;
 use wasm_bindgen::prelude::*;
 
@@ -77,6 +78,9 @@ struct Remote {
     call: bool,
 }
 
+/// How long a damage number shows, seconds.
+const NUMBER_LIFE: f32 = 0.9;
+
 /// The game, bound to a canvas.
 #[wasm_bindgen]
 pub struct Game {
@@ -130,6 +134,10 @@ pub struct Game {
     sounds: Vec<String>,
     /// How each fallen fighter stood when they fell, for their ragdoll.
     fallen: Vec<Option<Figure>>,
+    /// How each player's body moves (blended locomotion), by fighter.
+    gaits: Vec<Gait>,
+    /// Damage numbers over whoever I hit: victim, where, how much, whether a headshot, seconds old.
+    numbers: Vec<(usize, Vec3, f32, bool, f32)>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -153,9 +161,7 @@ impl Game {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         })
         .await;
-        let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-            .map_err(|e| JsError::new(&format!("canvas: {e}")))?;
+        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).map_err(|e| JsError::new(&format!("canvas: {e}")))?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -186,16 +192,8 @@ impl Game {
             .find(|f| !f.is_srgb())
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| JsError::new("canvas surface has no supported texture formats"))?;
-        let alpha_mode = caps
-            .alpha_modes
-            .first()
-            .copied()
-            .ok_or_else(|| JsError::new("canvas surface has no supported alpha modes"))?;
-        let scene_format = if Renderer::hdr_supported(&adapter) {
-            apex_render::renderer::HDR_FORMAT
-        } else {
-            wgpu::TextureFormat::Rgba8Unorm
-        };
+        let alpha_mode = caps.alpha_modes.first().copied().ok_or_else(|| JsError::new("canvas surface has no supported alpha modes"))?;
+        let scene_format = if Renderer::hdr_supported(&adapter) { apex_render::renderer::HDR_FORMAT } else { wgpu::TextureFormat::Rgba8Unorm };
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -379,8 +377,24 @@ impl Game {
         let can_defuse = !attacking && state == 3.0 && me.alive && (at - me.body.pos).length() < 1.6;
         let s = |k: usize| g.sites.get(k).copied().unwrap_or(Vec3::ZERO);
         vec![
-            1.0, attacking as u8 as f32, state, at.x, at.y, at.z, left, progress, kind, carrying as u8 as f32, on, can_defuse as u8 as f32,
-            s(0).x, s(0).y, s(1).x, s(1).y, g.round.left, site,
+            1.0,
+            attacking as u8 as f32,
+            state,
+            at.x,
+            at.y,
+            at.z,
+            left,
+            progress,
+            kind,
+            carrying as u8 as f32,
+            on,
+            can_defuse as u8 as f32,
+            s(0).x,
+            s(0).y,
+            s(1).x,
+            s(1).y,
+            g.round.left,
+            site,
         ]
     }
 
@@ -389,6 +403,15 @@ impl Game {
         let v = self.view();
         let fov = self.style.fov_deg * if v.fov > 0.0 { v.fov } else { 1.0 } / v.zoom.max(1.0);
         vec![v.eye.x, v.eye.y, v.eye.z, v.yaw, v.pitch, fov]
+    }
+
+    /// Damage numbers to draw: "x|y|z|amount|head|age" a line, in the world (project with [`Game::camera`]).
+    pub fn numbers(&self) -> String {
+        self.numbers
+            .iter()
+            .map(|n| format!("{:.2}|{:.2}|{:.2}|{}|{}|{:.2}", n.1.x, n.1.y, n.1.z + n.4 * 0.6, n.2.round(), n.3 as u8, n.4))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Lean: -1 left, 1 right, 0 upright (Q and E).
@@ -468,7 +491,9 @@ impl Game {
 
     /// Host: a friend's controls (JSON from their `controls_json`) for fighter `who`.
     pub fn set_remote(&mut self, who: usize, json: &str) {
-        let Ok(c) = serde_json::from_str::<Controls>(json) else { return };
+        let Ok(c) = serde_json::from_str::<Controls>(json) else {
+            return;
+        };
         if let Some(r) = self.remote.get_mut(who) {
             r.latest = c;
             r.fired |= c.fire;
@@ -511,7 +536,9 @@ impl Game {
 
     /// Guest: take on a snapshot from the host.
     pub fn apply(&mut self, json: &str) {
-        let Ok(s) = serde_json::from_str::<Snapshot>(json) else { return };
+        let Ok(s) = serde_json::from_str::<Snapshot>(json) else {
+            return;
+        };
         let events = self.game.apply(&s, self.me);
         self.react(&events);
         let me = &self.game.fighters[self.me];
@@ -593,7 +620,13 @@ impl Game {
     pub fn winner_name(&self) -> String {
         match (self.game.winner, self.game.mode) {
             (None, _) => String::new(),
-            (Some(t), Mode::Team | Mode::Rounds | Mode::Breach) => if t == self.game.fighters[self.me].team { "Your team".into() } else { "The other team".into() },
+            (Some(t), Mode::Team | Mode::Rounds | Mode::Breach) => {
+                if t == self.game.fighters[self.me].team {
+                    "Your team".into()
+                } else {
+                    "The other team".into()
+                }
+            }
             (Some(i), Mode::FreeForAll) => self.game.fighters.get(i).map(|f| f.name.clone()).unwrap_or_default(),
         }
     }
@@ -698,6 +731,8 @@ impl Game {
             feel: Feel::default(),
             sounds: vec![],
             fallen: vec![],
+            gaits: vec![],
+            numbers: vec![],
         };
         g.start("neon", "tdm", "You", now_ms(), 0, true);
         g
@@ -764,6 +799,14 @@ impl Game {
         self.since_hit += dt;
         self.since_kill += dt;
         self.since_hurt += dt;
+        for n in &mut self.numbers {
+            n.4 += dt;
+        }
+        self.numbers.retain(|n| n.4 < NUMBER_LIFE);
+        self.gaits.resize(self.game.fighters.len(), Gait::default());
+        for (g, f) in self.gaits.iter_mut().zip(&self.game.fighters) {
+            g.step(&f.body, dt);
+        }
         while self.carry >= TICK {
             self.carry -= TICK;
             let mine = self.controls();
@@ -777,7 +820,8 @@ impl Game {
                     if i == self.me || self.game.fighters.get(i).is_none_or(|f| f.is_bot()) {
                         continue;
                     }
-                    self.game.controls[i] = Controls { fire: r.latest.fire || r.fired, reload: r.reload, switch: r.switch, buy: r.buy, call: r.call, ..r.latest };
+                    self.game.controls[i] =
+                        Controls { fire: r.latest.fire || r.fired, reload: r.reload, switch: r.switch, buy: r.buy, call: r.call, ..r.latest };
                     r.fired = false;
                     r.reload = false;
                     r.switch = 0;
@@ -1009,7 +1053,13 @@ impl Game {
                 continue;
             }
             let low = b.height < afterglow_game::STAND_HEIGHT - 0.1;
-            let stride = if b.speed() > 6.5 { 2.2 } else if low { 1.3 } else { 1.75 };
+            let stride = if b.speed() > 6.5 {
+                2.2
+            } else if low {
+                1.3
+            } else {
+                1.75
+            };
             fe.steps[i] += b.speed() * dt;
             if fe.steps[i] >= stride {
                 fe.steps[i] -= stride;
@@ -1045,35 +1095,25 @@ impl Game {
     /// Fighter `i` as the renderer draws them. `standing` draws them as they were before falling.
     fn figure_of(&self, i: usize, standing: bool) -> Figure {
         let f = &self.game.fighters[i];
-        let (clip, time, hold) = if !f.alive && !standing {
-            ("Death", f.dead_for, true)
-        } else {
-            let v = f.body.vel.truncate();
-            let fwd = Vec3::new(f.body.yaw.cos(), f.body.yaw.sin(), 0.0).truncate();
-            let along = v.dot(fwd);
-            let across = v.perp_dot(fwd);
-            let firing = f.since_shot < 0.25;
-            let t = self.time + i as f32 * 0.37;
-            let low = f.body.height < 1.5;
-            // Legs and body from the Universal Animation Library; the arms are posed onto the gun after.
-            let (clip, t) = if !f.body.on_ground && f.body.moves.wall.is_none() {
-                ("Jump_Loop", t)
-            } else if v.length() < 0.6 {
-                if low { ("Crouch_Idle_Loop", t) } else if firing { ("Idle_Gun_Shoot", t) } else { ("Idle_Gun_Pointing", t) }
-            } else if low {
-                ("Crouch_Fwd_Loop", if along < -0.3 { -t } else { t })
-            } else if along.abs() >= across.abs() {
-                let clip = if v.length() > 6.5 { "Sprint_Loop" } else { "Jog_Fwd_Loop" };
-                // Backing off: the jog played in reverse.
-                (clip, if along > 0.0 { t } else { -t })
-            } else if across > 0.0 {
-                ("Run_Right", t)
-            } else {
-                ("Run_Left", t)
-            };
-            (clip, t, false)
+        let figure = Figure {
+            team: self.side(i),
+            body: i % afterglow_look::CHARACTERS.len(),
+            at: f.body.pos,
+            yaw: f.body.yaw,
+            weapon: f.weapon,
+            lean: f.body.lean,
+            ..Default::default()
         };
-        Figure { team: self.side(i), body: i % afterglow_look::CHARACTERS.len(), at: f.body.pos, yaw: f.body.yaw, clip, time, hold, weapon: f.weapon, lean: f.body.lean }
+        if !f.alive && !standing {
+            return Figure { clip: "Death", time: f.dead_for, hold: true, ..figure };
+        }
+        // Legs and body: a blend of the Universal Animation Library's and the operative's step clips, by which way
+        // and how fast they go (see gait.rs). The arms are posed onto the gun after.
+        let Some(g) = self.gaits.get(i) else {
+            return Figure { clip: "Idle_Gun_Pointing", ..figure };
+        };
+        let idle = if f.since_shot < 0.25 { "Idle_Gun_Shoot" } else { "Idle_Gun_Pointing" };
+        g.pose(figure, idle, self.time + i as f32 * 0.37, f.body.pitch)
     }
 
     /// Turn events into effects, recoil and the HUD's flashes.
@@ -1087,6 +1127,9 @@ impl Game {
                 Event::Shot { by, from, to, hit } => {
                     if by >= self.game.fighters.len() {
                         continue;
+                    }
+                    if let Some(g) = self.gaits.get_mut(by) {
+                        g.shot(WEAPONS[self.game.fighters[by].weapon].kick.0 > 0.02);
                     }
                     let side = self.side(by);
                     let f = &self.game.fighters[by];
@@ -1152,7 +1195,23 @@ impl Game {
                         }
                     }
                 }
-                Event::Hit { by, victim, head, .. } => {
+                Event::Hit { by, victim, head, damage } => {
+                    if let Some(g) = self.gaits.get_mut(victim) {
+                        g.hit(damage);
+                    }
+                    if by == me && victim != me && victim < self.game.fighters.len() {
+                        // One number per burst on a target, counting up while the hits keep coming.
+                        let at = self.game.fighters[victim].body.pos + Vec3::Z * (self.game.fighters[victim].body.height + 0.25);
+                        match self.numbers.iter_mut().find(|n| n.0 == victim && n.4 < 0.6) {
+                            Some(n) => {
+                                n.1 = at;
+                                n.2 += damage;
+                                n.3 |= head;
+                                n.4 = 0.0;
+                            }
+                            None => self.numbers.push((victim, at, damage, head, 0.0)),
+                        }
+                    }
                     if by == me && victim != me {
                         self.since_hit = 0.0;
                         self.hit_head = head;
@@ -1182,11 +1241,14 @@ impl Game {
                 Event::Fight => self.banners.push("fight".into()),
                 Event::RoundOver { winner } => {
                     let us = self.game.fighters[me].team;
-                    self.banners.push(format!("round|{}", match winner {
-                        None => "draw",
-                        Some(t) if t == us => "won",
-                        Some(_) => "lost",
-                    }));
+                    self.banners.push(format!(
+                        "round|{}",
+                        match winner {
+                            None => "draw",
+                            Some(t) if t == us => "won",
+                            Some(_) => "lost",
+                        }
+                    ));
                 }
                 Event::Streak { by, kills } => {
                     if let Some(f) = self.game.fighters.get(by) {
@@ -1260,7 +1322,9 @@ impl Game {
             self.fallen = vec![None; n];
         }
         let stood = self.figure_of(victim, true);
-        let Some(parts) = self.look.ragdoll_start(&stood) else { return };
+        let Some(parts) = self.look.ragdoll_start(&stood) else {
+            return;
+        };
         let v = &self.game.fighters[victim].body;
         let from = if by < n && by != victim { self.game.fighters[by].body.pos } else { v.pos - Vec3::new(v.yaw.cos(), v.yaw.sin(), 0.0) };
         let away = (v.pos - from).truncate().normalize_or_zero().extend(0.0);
@@ -1328,10 +1392,17 @@ impl Game {
             effects: self.effects.clone(),
             kick: (1.0 - me.since_shot / 0.12).max(0.0),
             flash: me.since_shot < 0.04,
-            reload: if g.reloading > 0.0 { 1.0 - g.reloading / w.reload } else if switching > 0.0 { 0.5 * switching } else { 0.0 },
+            reload: if g.reloading > 0.0 {
+                1.0 - g.reloading / w.reload
+            } else if switching > 0.0 {
+                0.5 * switching
+            } else {
+                0.0
+            },
             // Looking down a scope hides the gun; the page draws the scope.
             no_gun: !me.alive || scoped,
             weapon: me.weapon,
+            arms: Some((self.me % afterglow_look::CHARACTERS.len(), self.side(self.me))),
             zoom,
             // Each recon drone circles high over the middle of the map.
             drones: self
