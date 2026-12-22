@@ -31,10 +31,13 @@ pub struct Map {
     pub spawns: [Vec<(Vec3, f32)>; 2],
     /// Where bots roam and free-for-all spawns are picked.
     pub arena: Arena,
+    /// Breach sites A and B, where the map sets them; otherwise the match places them.
+    pub sites: Option<[Vec3; 2]>,
 }
 
 /// The maps: (id used by rooms and links, name shown).
-pub const MAPS: [(&str, &str); 5] = [
+pub const MAPS: [(&str, &str); 6] = [
+    ("terminal", "Sun Terminal"),
     ("neon", "Neon Avenue"),
     ("freight", "Freight Yard"),
     ("plaza", "Plaza"),
@@ -50,6 +53,7 @@ pub fn build(name: &str, boxes: MeshId) -> Map {
         "plaza" => crate::maps::plaza(boxes),
         "underpass" => crate::maps::underpass(boxes),
         "rooftops" => crate::maps::rooftops(boxes),
+        "terminal" => crate::maps::sun_terminal(boxes),
         _ => neon_avenue(boxes),
     }
 }
@@ -207,6 +211,7 @@ pub fn neon_avenue(boxes: MeshId) -> Map {
             min: Vec3::new(4.0, -HALF_WIDTH + 1.0, 0.0),
             max: Vec3::new(LENGTH - 4.0, HALF_WIDTH - 1.0, 0.0),
         },
+        sites: None,
     }
 }
 
@@ -249,7 +254,7 @@ mod tests {
         let mut total = 0;
         for (id, _) in MAPS {
             let m = build(id, MeshId(0));
-            let mut g = Match::new(m.world.clone(), m.spawns.clone(), m.arena, Mode::Breach, &[], 5);
+            let mut g = Match::new(m.world.clone(), m.spawns.clone(), m.arena, Mode::Breach, &[], 5).with_sites(m.sites);
             let (mut planted, mut rounds, mut defused, mut blown) = (0, 0, 0, 0);
             let mut closest = f32::MAX;
             for _ in 0..60 * 60 * 10 {

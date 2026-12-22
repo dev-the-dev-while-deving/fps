@@ -296,7 +296,7 @@ impl Game {
         }
         let people: Vec<String> = people.lines().map(|l| l.trim().chars().take(16).collect()).filter(|s: &String| !s.is_empty()).collect();
         let m = &self.look.map;
-        self.game = Match::new(m.world.clone(), m.spawns.clone(), m.arena, Mode::from_name(mode), &people, seed as u64);
+        self.game = Match::new(m.world.clone(), m.spawns.clone(), m.arena, Mode::from_name(mode), &people, seed as u64).with_sites(m.sites);
         self.me = me.min(self.game.fighters.len() - 1);
         self.host = host;
         self.remote = vec![Remote::default(); self.game.fighters.len()];

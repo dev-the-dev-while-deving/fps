@@ -131,7 +131,7 @@ const MODES: Record<string, [string, string]> = {
   ffa: ["Free-for-all", "Up to 8 · to 20 kills"],
 };
 const MAP_NOTES: Record<string, string> = {
-  neon: "Street, long lanes", freight: "Containers, close", plaza: "Open square, cover", underpass: "Tunnels, tight", rooftops: "Heights, jumps",
+  terminal: "Built for Breach, 3 lanes", neon: "Street, long lanes", freight: "Containers, close", plaza: "Open square, cover", underpass: "Tunnels, tight", rooftops: "Heights, jumps",
 };
 
 function setGo(b: HTMLButtonElement, title: string, sub = "") {

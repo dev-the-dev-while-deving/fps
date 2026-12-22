@@ -130,7 +130,7 @@ impl Builder {
     }
 
     fn finish(self, spawns: [Vec<(Vec3, f32)>; 2], arena: Arena) -> Map {
-        Map { items: self.items, lamps: self.lamps, props: self.props, world: World { boxes: self.solids }, spawns, arena }
+        Map { items: self.items, lamps: self.lamps, props: self.props, world: World { boxes: self.solids }, spawns, arena, sites: None }
     }
 }
 
@@ -414,4 +414,123 @@ pub fn rooftops(boxes: MeshId) -> Map {
     b.lamp2(Vec3::new(10.0, 18.0, 4.0), MAGENTA, 12.0);
     let spawns = [line(2.5, [-14.0, -7.0, 0.0, 7.0, 14.0], 0.0), line(61.5, [14.0, 7.0, 0.0, -7.0, -14.0], PI)];
     b.finish(spawns, arena(min, max, 1.5))
+}
+
+/// Sun Terminal, built for Breach: attackers come in from the west, defenders hold two sites in the east. Three
+/// lanes (A long, mid, B tunnels) split by tall walls, with a choke into each site, links from mid into both, and
+/// a rotation corridor behind the sites. Not mirrored: each side has its own job.
+pub fn sun_terminal(boxes: MeshId) -> Map {
+    let (min, max) = (Vec3::new(0.0, -30.0, 0.0), Vec3::new(92.0, 30.0, 0.0));
+    let mut b = Builder::new(boxes, Vec3::new(46.0, 0.0, 0.0));
+    b.city(0.0, 0.0, 36.0, 31);
+    b.ground(Vec3::new(-60.0, -36.0, 0.0), Vec3::new(160.0, 36.0, 0.0), [0.24, 0.23, 0.24]);
+    b.fence(min, max, [0.3, 0.3, 0.33], 3.0);
+    let wall = [0.5, 0.48, 0.46];
+    let trim = [0.2, 0.2, 0.23];
+    let rust = [0.62, 0.27, 0.16];
+    let blue = [0.16, 0.32, 0.55];
+    let teal = [0.15, 0.42, 0.42];
+    let crate_c = [0.45, 0.32, 0.18];
+    let a_c = AMBER;
+    let b_c = CYAN;
+    // A tall wall from (x0, y0) to (x1, y1), axis-aligned, with a dark base, a cap and a neon strip.
+    let tall = |b: &mut Builder, x0: f32, y0: f32, x1: f32, y1: f32, h: f32, strip: [f32; 3]| {
+        let (lo, hi) = (Vec3::new(x0.min(x1), y0.min(y1), 0.0), Vec3::new(x0.max(x1), y0.max(y1), h));
+        let size = (hi - lo).max(Vec3::new(0.6, 0.6, 0.0));
+        let at = (lo + hi) * 0.5;
+        b.solid(at, size, 0.0, wall);
+        b.deco(Vec3::new(at.x, at.y, 0.25), size + Vec3::new(0.04, 0.04, 0.0) - Vec3::Z * (h - 0.5), 0.0, trim);
+        b.deco(Vec3::new(at.x, at.y, h + 0.1), size + Vec3::new(0.1, 0.1, 0.0) - Vec3::Z * (h - 0.2), 0.0, trim);
+        b.glow(Vec3::new(at.x, at.y, h - 0.6), size + Vec3::new(0.03, 0.03, 0.0) - Vec3::Z * (h - 0.08), 0.0, strip);
+    };
+    // Lane walls (y = ±10) from x 18 to 64, with links from mid into A (x 52-56) and B (x 47-51).
+    tall(&mut b, 18.0, -10.3, 52.0, -9.7, 4.5, a_c);
+    tall(&mut b, 56.0, -10.3, 64.0, -9.7, 4.5, a_c);
+    tall(&mut b, 18.0, 9.7, 47.0, 10.3, 4.5, b_c);
+    tall(&mut b, 51.0, 9.7, 64.0, 10.3, 4.5, b_c);
+    // A main: a wall across the long lane with one gap (y -25 to -20).
+    tall(&mut b, 40.0, -30.0, 41.0, -25.0, 4.5, a_c);
+    tall(&mut b, 40.0, -20.0, 41.0, -10.3, 4.5, a_c);
+    // B tunnels: a roofed passage with its gap at y 15 to 19.
+    tall(&mut b, 36.0, 10.3, 37.0, 15.0, 4.5, b_c);
+    tall(&mut b, 36.0, 19.0, 37.0, 30.0, 4.5, b_c);
+    b.deco(Vec3::new(30.0, 20.0, 4.6), Vec3::new(13.0, 20.0, 0.3), 0.0, trim);
+    for x in [25.0f32, 30.0, 35.0] {
+        b.glow(Vec3::new(x, 20.0, 4.4), Vec3::new(0.3, 16.0, 0.08), 0.0, b_c);
+    }
+    // Mid ends in a short wall at x 64 with doors to both sites' backs; the sites open onto the rotation corridor.
+    tall(&mut b, 64.0, -6.0, 64.6, 6.0, 4.5, MAGENTA);
+    // Behind the sites: the defenders' corridor from A to B (x 78 to 82) and their spawn beyond.
+    tall(&mut b, 78.0, -30.0, 78.6, -24.0, 4.5, a_c);
+    tall(&mut b, 78.0, -16.0, 78.6, 16.0, 4.5, MAGENTA);
+    tall(&mut b, 78.0, 24.0, 78.6, 30.0, 4.5, b_c);
+
+    // Site A (centre 69, -19): a stacked container wall, a crate stack for the default plant, and a platform.
+    container(&mut b, Vec3::new(66.0, -26.5, 0.0), 0.0, rust, false);
+    container(&mut b, Vec3::new(66.3, -26.5, 2.6), 0.0, [0.5, 0.22, 0.13], false);
+    container(&mut b, Vec3::new(74.0, -13.0, 0.0), FRAC_PI_2, blue, false);
+    for (at, s) in [(Vec3::new(69.5, -17.5, 0.6), 1.2), (Vec3::new(70.4, -18.6, 0.5), 1.0), (Vec3::new(69.6, -17.6, 1.7), 1.0)] {
+        b.solid(at, Vec3::splat(s), 0.2, crate_c);
+    }
+    b.solid(Vec3::new(60.0, -22.0, 0.5), Vec3::new(4.0, 3.0, 1.0), 0.0, [0.35, 0.34, 0.36]);
+    b.deco(Vec3::new(60.0, -22.0, 1.01), Vec3::new(4.02, 3.02, 0.04), 0.0, STRIPE);
+    // Site B (centre 69, 20): a low wall, two containers in an L, and a forklift-sized crate.
+    container(&mut b, Vec3::new(72.0, 26.5, 0.0), 0.0, teal, false);
+    container(&mut b, Vec3::new(64.5, 14.5, 0.0), FRAC_PI_2, rust, false);
+    b.solid(Vec3::new(69.0, 17.0, 0.6), Vec3::new(5.0, 0.6, 1.2), 0.0, CONCRETE);
+    b.deco(Vec3::new(69.0, 17.0, 1.0), Vec3::new(5.02, 0.62, 0.12), 0.0, STRIPE);
+    b.solid(Vec3::new(73.0, 20.5, 0.75), Vec3::new(1.5, 1.5, 1.5), 0.4, crate_c);
+    // Site markings on the ground.
+    for (c, at) in [(a_c, Vec3::new(69.0, -19.0, 0.006)), (b_c, Vec3::new(69.0, 20.0, 0.006))] {
+        b.glow(at + Vec3::new(0.0, -5.0, 0.0), Vec3::new(10.0, 0.12, 0.01), 0.0, c);
+        b.glow(at + Vec3::new(0.0, 5.0, 0.0), Vec3::new(10.0, 0.12, 0.01), 0.0, c);
+        b.glow(at + Vec3::new(-5.0, 0.0, 0.0), Vec3::new(0.12, 10.0, 0.01), 0.0, c);
+        b.glow(at + Vec3::new(5.0, 0.0, 0.0), Vec3::new(0.12, 10.0, 0.01), 0.0, c);
+    }
+
+    // Mid: a low loading platform to climb, boxes to peek from, and a bus shelter.
+    b.solid(Vec3::new(44.0, 0.0, 0.5), Vec3::new(6.0, 8.0, 1.0), 0.0, [0.35, 0.34, 0.36]);
+    b.deco(Vec3::new(44.0, 0.0, 1.01), Vec3::new(6.02, 8.02, 0.04), 0.0, STRIPE);
+    for (at, s) in [(Vec3::new(30.0, -5.0, 0.6), 1.2), (Vec3::new(31.0, 4.5, 0.6), 1.2), (Vec3::new(55.0, 2.5, 0.6), 1.2), (Vec3::new(57.0, -4.0, 0.5), 1.0)] {
+        b.solid(at, Vec3::splat(s), 0.3, crate_c);
+    }
+    b.barrier2(Vec3::new(24.0, 0.0, 0.0), FRAC_PI_2);
+    // A long: barriers and a container to fight around.
+    container(&mut b, Vec3::new(28.0, -22.0, 0.0), 0.0, blue, false);
+    b.solid(Vec3::new(48.0, -16.0, 0.45), Vec3::new(2.4, 0.6, 0.9), 0.3, CONCRETE);
+    b.solid(Vec3::new(52.0, -26.0, 0.45), Vec3::new(2.4, 0.6, 0.9), -0.2, CONCRETE);
+    // B tunnels: crates inside, and a container at the exit.
+    b.solid(Vec3::new(28.0, 14.0, 0.6), Vec3::splat(1.2), 0.0, crate_c);
+    b.solid(Vec3::new(32.0, 25.0, 0.6), Vec3::splat(1.2), 0.5, crate_c);
+    container(&mut b, Vec3::new(50.0, 22.0, 0.0), 0.2, rust, false);
+    // Attacker spawn: a lit gate and barriers; defender spawn: the terminal doors.
+    b.glow(Vec3::new(0.25, 0.0, 3.0), Vec3::new(0.1, 12.0, 0.3), 0.0, CYAN);
+    b.glow(Vec3::new(91.75, 0.0, 3.0), Vec3::new(0.1, 12.0, 0.3), 0.0, MAGENTA);
+    for y in [-14.0f32, 14.0] {
+        b.solid(Vec3::new(10.0, y, 0.45), Vec3::new(0.6, 2.4, 0.9), 0.0, CONCRETE);
+        b.deco(Vec3::new(10.0, y, 0.65), Vec3::new(0.62, 2.42, 0.12), 0.0, STRIPE);
+    }
+    b.deco(Vec3::new(91.0, 0.0, 6.0), Vec3::new(2.0, 50.0, 12.0), 0.0, [0.3, 0.3, 0.34]);
+    for y in [-18.0f32, -6.0, 6.0, 18.0] {
+        b.glow(Vec3::new(89.9, y, 2.0), Vec3::new(0.1, 4.0, 3.6), 0.0, [1.0, 0.78, 0.5]);
+    }
+    b.prop2("AC_Stacked", Vec3::new(4.0, -27.0, 0.0), 0.0);
+    b.prop2("Pipe_1", Vec3::new(14.0, 28.5, 0.0), 0.0);
+    // Floodlights over each area.
+    for (at, c) in [
+        (Vec3::new(69.0, -19.0, 9.0), [1.0, 0.75, 0.45]),
+        (Vec3::new(69.0, 20.0, 9.0), [0.6, 0.85, 1.0]),
+        (Vec3::new(44.0, 0.0, 9.0), [1.0, 0.6, 0.8]),
+        (Vec3::new(30.0, -20.0, 8.0), [1.0, 0.8, 0.55]),
+        (Vec3::new(30.0, 20.0, 4.0), [0.5, 0.8, 1.0]),
+        (Vec3::new(84.0, 0.0, 8.0), [1.0, 0.8, 0.6]),
+        (Vec3::new(8.0, 0.0, 8.0), [1.0, 0.8, 0.6]),
+    ] {
+        b.lamp(at, c, 22.0);
+        b.glow(at + Vec3::Z * 0.2, Vec3::new(1.0, 0.4, 0.3), 0.0, c);
+    }
+    let spawns = [line(3.5, [-16.0, -8.0, 0.0, 8.0, 16.0], 0.0), line(86.0, [16.0, 8.0, 0.0, -8.0, -16.0], PI)];
+    let mut m = b.finish(spawns, arena(min, max, 1.5));
+    m.sites = Some([Vec3::new(69.0, -19.0, 0.0), Vec3::new(69.0, 20.0, 0.0)]);
+    m
 }

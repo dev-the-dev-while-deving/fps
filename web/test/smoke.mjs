@@ -107,7 +107,7 @@ try {
   await page.waitForTimeout(4000);
   await page.screenshot({ path: path.join(out, "rounds-fight.png") });
   // Every map loads and the player stands on it.
-  for (const id of ["freight", "plaza", "underpass", "rooftops", "neon"]) {
+  for (const id of ["terminal", "freight", "plaza", "underpass", "rooftops", "neon"]) {
     await page.evaluate((id) => { window.afterglow.setup("ffa", id); window.afterglow.play(); }, id);
     await page.waitForTimeout(800);
     const st = await page.evaluate(() => Array.from(window.afterglow.game.status()));

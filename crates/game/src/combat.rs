@@ -260,6 +260,10 @@ pub struct Brain {
     path: Vec<Vec3>,
     path_to: Vec3,
     repath: f32,
+    /// Where it believes an enemy is without seeing them (heard a shot, a teammate called it out, or where the
+    /// last one it fought went out of sight), and for how many more seconds it trusts that.
+    lead: Option<Vec3>,
+    lead_for: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -614,6 +618,14 @@ impl Match {
         m
     }
 
+    /// Use the sites the map sets, where it sets them.
+    pub fn with_sites(mut self, sites: Option<[Vec3; 2]>) -> Self {
+        if let Some(s) = sites {
+            self.sites = s.to_vec();
+        }
+        self
+    }
+
     /// A person joins mid-match, taking a bot's place (on the smaller team in team mode). Returns their fighter.
     pub fn join(&mut self, name: &str) -> Option<usize> {
         let count = |m: &Match, t: usize| m.fighters.iter().filter(|f| f.team == t && !f.is_bot()).count();
@@ -860,7 +872,13 @@ impl Match {
     /// What a bot buys: the best primary it can afford (a few like the sniper), then a better pistol with what is left.
     fn bot_buy(&mut self, i: usize) {
         let has_primary = self.fighters[i].slots.iter().any(|&k| !is_pistol(k));
-        if !has_primary {
+        // Save with the team when nobody can afford a rifle, so the next round is a full buy (not on pistol rounds).
+        let team = self.fighters[i].team;
+        let mates: Vec<u32> = self.fighters.iter().filter(|f| f.team == team).map(|f| f.credits).collect();
+        let average = mates.iter().sum::<u32>() / mates.len().max(1) as u32;
+        let pistol_round = self.round.number == 1 || self.round.number == HALF + 1;
+        let save = !pistol_round && average < PRICES[RIFLE] && self.fighters[i].credits < PRICES[RIFLE] + 400;
+        if !has_primary && !save {
             let (a, b) = (self.rng.f(), self.rng.f());
             let wants: &[usize] = if a < 0.2 {
                 &[SNIPER, BREACH, RIFLE, DMR, SMG, SCATTERGUN]
@@ -1154,14 +1172,30 @@ impl Match {
         v.health -= amount;
         v.since_hurt = 0.0;
         self.events.push(Event::Hit { by, victim, damage: amount, head });
-        // A bot that is shot turns to face whoever shot it.
+        // A bot that is shot knows where the shot came from and turns to it.
+        let from = self.fighters[by].body.pos;
+        let v = &mut self.fighters[victim];
         if let Some(b) = &mut v.brain {
             if b.target.is_none() {
-                b.target = Some(by);
-                b.react = 0.25;
+                b.lead = Some(from);
+                b.lead_for = 4.0;
+                b.scan = b.scan.min(0.05);
             }
         }
         if v.health <= 0.0 && v.alive {
+            // Teammates nearby go to trade the kill: they heard it and know where it came from.
+            let (team, at) = (v.team, v.body.pos);
+            for o in self.fighters.iter_mut() {
+                if o.alive && o.team == team && (o.body.pos - at).length() < 35.0 {
+                    if let Some(b) = &mut o.brain {
+                        if b.target.is_none() {
+                            b.lead = Some(from);
+                            b.lead_for = 7.0;
+                        }
+                    }
+                }
+            }
+            let v = &mut self.fighters[victim];
             v.alive = false;
             v.health = 0.0;
             v.deaths += 1;
@@ -1217,6 +1251,17 @@ impl Match {
         len < 1e-3 || self.world.raycast(from, d / len, len).is_none()
     }
 
+    /// Which way to lean to look past cover beside `pos` while facing `yaw`: away from the side that is blocked.
+    fn peek_side(&self, pos: Vec3, yaw: f32) -> f32 {
+        let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
+        let blocked = |d: Vec3| !self.nav.free(pos + d * 0.9);
+        match (blocked(-right), blocked(right)) {
+            (true, false) => 1.0,
+            (false, true) => -1.0,
+            _ => 0.0,
+        }
+    }
+
     /// Breach: where a bot should be for the objective (and whether to hold there): the carrier to the planned
     /// site, the other attackers around it, anyone near a dropped charge to pick it up, defenders split across the
     /// sites, and once it is planted, attackers guarding it and defenders going to defuse.
@@ -1240,6 +1285,8 @@ impl Match {
                     (at, 0.6)
                 }
             }
+            // One attacker lurks at the other site to catch rotations, then joins the push late in the round.
+            _ if attacking && i % 5 == 3 && self.round.left > 35.0 => (self.sites[1 - self.plan] + spread(self, 4.0), 2.5),
             _ if attacking => (site + spread(self, 5.0), 2.5),
             _ => {
                 let mine = self.sites[i % 2];
@@ -1301,13 +1348,70 @@ impl Match {
                 }
             }
             let new = best.map(|(_, j)| j);
+            // Nothing in sight: listen. Gunfire carries far, running feet only close by.
+            let heard = if new.is_none() {
+                let me = &self.fighters[i];
+                self.fighters
+                    .iter()
+                    .filter(|o| o.team != me.team && o.alive)
+                    .map(|o| (o, (o.body.pos - me.body.pos).length()))
+                    .filter(|(o, d)| (o.since_shot < 0.3 && *d < 50.0) || (o.body.speed() > crate::WALK_SPEED + 0.5 && *d < 14.0))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(o, _)| o.body.pos)
+            } else {
+                None
+            };
+            // Call out what it sees to teammates near it who have nothing of their own to go on.
+            if let Some(t) = new {
+                let (team, at, seen) = (self.fighters[i].team, self.fighters[i].body.pos, self.fighters[t].body.pos);
+                for (k, o) in self.fighters.iter_mut().enumerate() {
+                    if k != i && o.alive && o.team == team && (o.body.pos - at).length() < 40.0 {
+                        if let Some(b) = &mut o.brain {
+                            if b.target.is_none() && b.lead_for < 2.0 {
+                                b.lead = Some(seen);
+                                b.lead_for = 4.0;
+                            }
+                        }
+                    }
+                }
+            }
             let (r1, r2, r3) = (self.rng.f(), self.rng.signed(), self.rng.signed());
+            let me = &self.fighters[i];
+            // How far it must turn to face the new target: one it was already looking towards is shot sooner.
+            let off = new.map_or(0.0, |t| {
+                let to = self.fighters[t].chest() - me.eye();
+                wrap(to.y.atan2(to.x) - me.body.yaw).abs()
+            });
+            let lost = me.brain.as_ref().unwrap().target.filter(|&t| self.fighters[t].alive).map(|t| self.fighters[t].body.pos);
             let b = self.fighters[i].brain.as_mut().unwrap();
-            b.scan = 0.2 + 0.15 * r1;
+            b.scan = 0.15 + 0.1 * r1;
             if new != b.target {
                 b.target = new;
-                b.react = 0.7 - 0.35 * b.skill + 0.2 * r1;
-                b.aim_off = Vec2::new(r2, r3 * 0.5) * (0.16 - 0.08 * b.skill);
+                // A human-like reaction: about a quarter second for a sharp player, more for a far turn.
+                b.react = 0.18 + 0.3 * (1.0 - b.skill) + 0.12 * r1 + 0.25 * off.min(1.5);
+                b.aim_off = Vec2::new(r2, r3 * 0.5) * (0.04 + 0.1 * off.min(1.0)) * (1.6 - b.skill);
+                if new.is_none() {
+                    // It lost sight: remember where they went.
+                    if let Some(p) = lost {
+                        b.lead = Some(p);
+                        b.lead_for = 4.0;
+                    }
+                } else {
+                    b.lead = None;
+                }
+            }
+            if let Some(p) = heard {
+                if b.lead_for < 1.5 {
+                    b.lead = Some(p);
+                    b.lead_for = 5.0;
+                }
+            }
+        }
+        {
+            let b = self.fighters[i].brain.as_mut().unwrap();
+            b.lead_for -= dt;
+            if b.lead_for <= 0.0 {
+                b.lead = None;
             }
         }
         let me = self.fighters[i].clone();
@@ -1346,10 +1450,21 @@ impl Match {
             let ahead_ok = room(self, Vec3::new(yaw.cos(), yaw.sin(), 0.0));
             self.fighters[i].brain.as_mut().unwrap().strafe = strafe;
             c.input.right = strafe;
-            let b = self.fighters[i].brain.as_mut().unwrap();
             // A bot with a sun-strike calls it on whoever it is fighting.
             c.call = me.strikes > 0 && aimed;
             c.input.forward = if to.length() > 25.0 && ahead_ok { 0.6 } else { 0.0 };
+            // Hurt and not up close: back off towards cover rather than trade health.
+            if me.health < 35.0 && to.length() > 6.0 && room(self, -Vec3::new(yaw.cos(), yaw.sin(), 0.0)) {
+                c.input.forward = -0.7;
+            }
+            // Standing still beside cover: lean out from it rather than step into the open.
+            if c.input.right == 0.0 {
+                c.input.lean = self.peek_side(me.body.pos, yaw);
+            }
+            // Long-range bursts from a good shot are fired crouched, which steadies the gun.
+            let b = self.fighters[i].brain.as_ref().unwrap();
+            c.input.crouch = b.burst > 0.0 && to.length() > 22.0 && b.skill > 0.5 && c.input.forward >= 0.0;
+            let b = self.fighters[i].brain.as_mut().unwrap();
             // The charge carrier keeps pushing onto the site while it fights, and plants once there.
             if self.mode == Mode::Breach && self.charge.at == ChargeAt::Carried(i) {
                 let goal = self.sites[self.plan] - me.body.pos;
@@ -1377,12 +1492,65 @@ impl Match {
             let to = b.goal - me.body.pos;
             let objective = self.objective(i);
             let on_site = self.charge.at == ChargeAt::Carried(i) && self.site_at(me.body.pos).is_some();
-            if on_site || objective.is_some_and(|o| (o.0 - me.body.pos).truncate().length() < o.1 + 0.6) {
+            let holding = on_site || objective.is_some_and(|o| (o.0 - me.body.pos).truncate().length() < o.1 + 0.6);
+            let lead = b.lead;
+            // Breach: the carrier and anyone planting or defusing keeps to the job; others check what they heard.
+            let busy = self.charge.at == ChargeAt::Carried(i) || (holding && matches!(self.charge.at, ChargeAt::Planted { .. }) && me.team != self.attackers());
+            if let (Some(at), false) = (lead, busy) {
+                // Pre-aim where the enemy should be, at head height, and clear the angle with a lean.
+                let look = at + Vec3::new(0.0, 0.0, 1.45) - me.eye();
+                let want_yaw = look.y.atan2(look.x);
+                let want_pitch = (look.z / look.truncate().length().max(0.1)).atan();
+                let turn = (4.0 + 3.0 * b.skill) * dt;
+                yaw += wrap(want_yaw - yaw).clamp(-turn, turn);
+                pitch += (want_pitch - pitch).clamp(-turn, turn);
+                c.aim = true;
+                let far = (at - me.body.pos).truncate().length();
+                if holding || far < 3.0 {
+                    // Hold the angle; once there and nobody shows, forget it.
+                    c.input.lean = self.peek_side(me.body.pos, yaw);
+                    if far < 3.0 {
+                        self.fighters[i].brain.as_mut().unwrap().lead = None;
+                    }
+                } else {
+                    // Walk up to it on the path, watching it, not sprinting.
+                    let pos = me.body.pos;
+                    let stale = b.repath <= 0.0 || (b.path_to - at).length() > 2.0 || b.path.is_empty();
+                    if stale {
+                        let path = self.nav.path(pos, at);
+                        let r = self.rng.f();
+                        let b = self.fighters[i].brain.as_mut().unwrap();
+                        b.path = path;
+                        b.path_to = at;
+                        b.repath = 1.0 + r;
+                    }
+                    let b = self.fighters[i].brain.as_mut().unwrap();
+                    b.repath -= dt;
+                    while b.path.len() > 1 && (b.path[0] - pos).truncate().length() < 0.9 {
+                        b.path.remove(0);
+                    }
+                    let next = b.path.first().copied().unwrap_or(at) - pos;
+                    let rel = wrap(next.y.atan2(next.x) - yaw);
+                    c.input.forward = rel.cos() * 0.8;
+                    c.input.right = -rel.sin() * 0.8;
+                    let slow = me.body.speed() < 0.6;
+                    b.stuck = if slow { b.stuck + dt } else { 0.0 };
+                    if b.stuck > 1.0 {
+                        b.lead = None;
+                        b.stuck = 0.0;
+                    }
+                }
+                c.reload = me.gun().ammo < WEAPONS[me.weapon].mag / 3;
+                if holding {
+                    c.interact = true;
+                }
+            } else if holding {
                 c.interact = true;
                 let watch = self.spawns[if me.team == self.attackers() { 1 } else { 0 }].first().map_or(me.body.pos, |s| s.0) - me.body.pos;
                 let want = watch.y.atan2(watch.x) + 0.6 * (self.time * 0.4 + i as f32).sin();
                 yaw += wrap(want - yaw).clamp(-2.0 * dt, 2.0 * dt);
                 pitch *= 1.0 - (3.0 * dt).min(1.0);
+                c.input.lean = self.peek_side(me.body.pos, yaw);
                 // Keep the objective goal fresh (a dropped charge moves, a plant changes plans).
                 if self.rng.f() < dt * 0.5 {
                     self.pick_goal(i);
