@@ -2,7 +2,7 @@
 // runs the frame loop.
 import init, { Game } from "./pkg/afterglow_web.js";
 import * as audio from "./audio";
-import { cleanCode, GuestRoom, HostRoom, MAX_PLAYERS, type Member, type Msg } from "./room";
+import { cleanCode, GuestRoom, HostRoom, MAX_PLAYERS, QUICK_SLOTS, RoomError, type Member, type Msg } from "./room";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const canvas = $<HTMLCanvasElement>("#view");
@@ -31,6 +31,7 @@ const mapPick = $<HTMLButtonElement>("#map-pick");
 const sensInput = $<HTMLInputElement>("#sens");
 const buttons = {
   play: $<HTMLButtonElement>("#play"),
+  quick: $<HTMLButtonElement>("#quick"),
   create: $<HTMLButtonElement>("#create"),
   join: $<HTMLButtonElement>("#join"),
   start: $<HTMLButtonElement>("#start"),
@@ -204,7 +205,7 @@ function drawLobby() {
   codeInput.hidden = buttons.join.hidden = buttons.create.hidden = inRoom;
   buttons.leave.hidden = !inRoom;
   buttons.leave.textContent = isHost ? "Close room" : "Leave room";
-  buttons.play.hidden = inRoom;
+  buttons.play.hidden = buttons.quick.hidden = inRoom;
   buttons.start.hidden = !isHost;
   buttons.resume.hidden = !(inRoom && started);
   const mode = guest ? lobbyState.mode : modeSelect.value;
@@ -217,7 +218,7 @@ function drawLobby() {
   mapPick.querySelector("span")!.textContent = MAP_NOTES[map] ?? "";
   modePick.disabled = mapPick.disabled = !!guest;
   const what = `${modeName} on ${mapName}`;
-  if (!buttons.play.disabled) setGo(buttons.play, "PLAY", `${what} · bots fill empty slots`);
+  if (!buttons.play.disabled) setGo(buttons.play, "PLAY VS BOTS", what);
   setGo(buttons.start, started ? "RESTART" : "START MATCH", what);
   setGo(buttons.resume, isHost ? "BACK TO THE MATCH" : "PLAY", "");
   $("#lobby-hint").textContent = isHost
@@ -249,7 +250,7 @@ async function copyLink() {
 }
 
 function setBusy(busy: boolean) {
-  for (const b of [buttons.play, buttons.create, buttons.join]) b.disabled = busy;
+  for (const b of [buttons.play, buttons.create, buttons.join, buttons.quick]) b.disabled = busy;
 }
 
 /** Back to a match against bots behind the menu, out of any room. */
@@ -258,6 +259,7 @@ function leaveRoom(game: Game, why = "") {
   guest?.end("");
   host = guest = undefined;
   started = false;
+  quick = false;
   game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true); counted = false;
   showMenu("home");
   error.textContent = why;
@@ -268,15 +270,16 @@ function hostLobbyMessage(): Msg {
   return { t: "lobby", players: [myName(), ...(host?.members.map((m) => m.name) ?? [])], map: mapSelect.value, mode: modeSelect.value, started };
 }
 
-async function createRoom(game: Game) {
+async function createRoom(game: Game, fixed?: string): Promise<boolean> {
   setBusy(true);
   error.textContent = "Opening a room...";
   try {
-    host = await HostRoom.open();
+    host = await HostRoom.open(4, fixed);
   } catch (e) {
-    error.textContent = `Could not open a room: ${e instanceof Error ? e.message : e}`;
     setBusy(false);
-    return;
+    if (fixed) throw e;
+    error.textContent = `Could not open a room: ${e instanceof Error ? e.message : e}`;
+    return false;
   }
   setBusy(false);
   error.textContent = "";
@@ -302,7 +305,40 @@ async function createRoom(game: Game) {
   };
   room.onControls = (i, json) => game.set_remote(i, json);
   history.replaceState(null, "", `?room=${room.code}`);
-  showMenu("lobby");
+  if (!fixed) showMenu("lobby");
+  return true;
+}
+
+/** Quick Play: into a public Breach match. Join the first public room with space; if none, open one and start
+ *  at once against bots, so the next person to press Quick Play takes a bot's place. */
+let quick = false;
+async function quickPlay(game: Game) {
+  if (host || guest) leaveRoom(game);
+  quick = true;
+  setBusy(true);
+  for (const slot of QUICK_SLOTS) {
+    error.textContent = "Finding a match...";
+    const joined = await joinRoom(game, slot, true);
+    if (joined === "ok") return;
+    if (joined === "missing") {
+      try {
+        await createRoom(game, slot);
+      } catch (e) {
+        // Someone opened it a moment ago: join it instead.
+        if (e instanceof RoomError && e.why === "taken" && (await joinRoom(game, slot, true)) === "ok") return;
+        continue;
+      }
+      modeSelect.value = "breach";
+      mapSelect.value = "terminal";
+      error.textContent = "";
+      startRoomMatch(game);
+      say("QUICK PLAY\nPlayers who join take a bot's place", 3500);
+      return;
+    }
+  }
+  quick = false;
+  setBusy(false);
+  error.textContent = "Could not reach Quick Play just now. Try again, or invite friends with a room code.";
 }
 
 /** Host: start (or restart) the match for everyone in the room. */
@@ -320,21 +356,22 @@ function startRoomMatch(game: Game) {
   enterPlay();
 }
 
-async function joinRoom(game: Game, code: string) {
+async function joinRoom(game: Game, code: string, quiet = false): Promise<"ok" | "missing" | "failed"> {
   code = cleanCode(code);
   if (code.length !== 4) {
     error.textContent = "A room code is four letters.";
-    return;
+    return "failed";
   }
   setBusy(true);
-  error.textContent = `Joining room ${code}...`;
+  if (!quiet) error.textContent = `Joining room ${code}...`;
+  if (!quiet) quick = false;
   let room: GuestRoom;
   try {
-    room = await GuestRoom.join(code, myName());
+    room = await GuestRoom.join(code, myName(), quiet ? 8000 : 20000);
   } catch (e) {
-    error.textContent = e instanceof Error ? e.message : String(e);
     setBusy(false);
-    return;
+    if (!quiet) error.textContent = e instanceof Error ? e.message : String(e);
+    return e instanceof RoomError && e.why === "missing" ? "missing" : "failed";
   }
   setBusy(false);
   error.textContent = "";
@@ -358,15 +395,41 @@ async function joinRoom(game: Game, code: string) {
         if (started) game.apply(m.s);
         break;
       case "full":
-        leaveRoom(game, "That room is full.");
+        if (quick) {
+          // Full: find another.
+          guest?.end("");
+          guest = undefined;
+          void quickPlayFrom(game, code);
+        } else leaveRoom(game, "That room is full.");
         break;
     }
   };
   room.onClose = (why) => {
-    if (guest === room) leaveRoom(game, why);
+    if (guest !== room) return;
+    if (quick) {
+      // The host left: find (or open) another public match.
+      leaveRoom(game, "");
+      say("HOST LEFT\nFinding another match...", 3000);
+      setTimeout(() => void quickPlay(game), 2500);
+    } else leaveRoom(game, why);
   };
   history.replaceState(null, "", `?room=${code}`);
-  showMenu("lobby");
+  if (quick) {
+    error.textContent = "";
+    enterPlay();
+  } else showMenu("lobby");
+  return "ok";
+}
+
+/** Quick Play again, skipping the slots up to and including `full`. */
+async function quickPlayFrom(game: Game, full: string) {
+  const rest = QUICK_SLOTS.slice(QUICK_SLOTS.indexOf(full) + 1);
+  for (const slot of rest) {
+    const joined = await joinRoom(game, slot, true);
+    if (joined === "ok") return;
+    if (joined === "missing") break;
+  }
+  void quickPlay(game);
 }
 
 function say(text: string, ms = 2500) {
@@ -769,7 +832,8 @@ async function start() {
     game.start(mapSelect.value, modeSelect.value, myName(), Math.random() * 1e9, 0, true); counted = false;
     enterPlay();
   });
-  buttons.create.addEventListener("click", () => createRoom(game));
+  buttons.create.addEventListener("click", () => void createRoom(game));
+  buttons.quick.addEventListener("click", () => void quickPlay(game));
   buttons.join.addEventListener("click", () => joinRoom(game, codeInput.value));
   codeInput.addEventListener("input", () => (codeInput.value = cleanCode(codeInput.value)));
   codeInput.addEventListener("keydown", (e) => e.key === "Enter" && joinRoom(game, codeInput.value));
@@ -788,6 +852,8 @@ async function start() {
       enterPlay(false);
     },
     create: () => createRoom(game),
+    quick: () => quickPlay(game),
+    inQuick: () => quick && !!(host || guest),
     join: (code: string) => joinRoom(game, code),
     startRoom: () => {
       startRoomMatch(game);

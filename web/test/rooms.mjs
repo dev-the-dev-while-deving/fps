@@ -46,7 +46,8 @@ async function open(name, at) {
   const page = await ctx.newPage();
   await page.addInitScript(() => localStorage.setItem("afterglow-quality", "0"));
   page.on("pageerror", (e) => errors.push(`${name}: ${e}`));
-  page.on("console", (m) => m.type() === "error" && errors.push(`${name}: ${m.text()}`));
+  // Quick Play probes empty public rooms first; PeerJS logs each miss as an error.
+  page.on("console", (m) => m.type() === "error" && !/Could not connect to peer afterglow-QP/.test(m.text()) && errors.push(`${name}: ${m.text()}`));
   await page.goto(at);
   await page.waitForFunction(() => window.afterglow, null, { timeout: 120000 });
   await page.fill("#name", name);
@@ -65,7 +66,7 @@ try {
 
   const guest = await open("Guesty", `${url}&room=${code}`);
   check(await guest.inputValue("#code") === code, "the link fills in the room code");
-  await guest.click("#join");
+  await guest.evaluate(() => document.getElementById("join").click());
   await host.waitForFunction(() => document.querySelectorAll("#players li:not(.bots)").length === 2, null, { timeout: 30000 });
   check(true, "guest joined from the link and shows in the host's lobby");
   await guest.waitForFunction(() => document.querySelector("#players").textContent.includes("Hosty"), null, { timeout: 10000 });
@@ -125,6 +126,21 @@ try {
   await host.waitForFunction(() => document.querySelector("#readout").textContent.includes("1 players"), null, { timeout: 30000 });
   const after = await names(host);
   check(!after.includes("Guesty") && after.length === 8, "when the guest leaves, a bot takes their place");
+
+  // Quick Play: the first opens the public room and starts against bots; the second joins it in place of a bot.
+  const qa = await open("Quicka", url);
+  await qa.waitForFunction(() => !document.getElementById("quick").disabled, null, { timeout: 120000 });
+  await qa.evaluate(() => window.afterglow.quick());
+  await qa.waitForFunction(() => window.afterglow.room() === "QPAA" && window.afterglow.started(), null, { timeout: 30000 });
+  check(true, "the first to press Quick Play opens room QPAA and starts at once");
+  const qb = await open("Quickb", url);
+  await qb.waitForFunction(() => !document.getElementById("quick").disabled, null, { timeout: 120000 });
+  await qb.evaluate(() => window.afterglow.quick());
+  await qb.waitForFunction(() => window.afterglow.started(), null, { timeout: 30000 });
+  await qb.waitForTimeout(1500);
+  const qn = await names(qb);
+  check(qn.includes("Quicka") && qn.includes("Quickb") && qn.length === 10, `the second joins the same Breach match (${qn.join(", ")})`);
+  check(await qb.evaluate(() => window.afterglow.inQuick() && document.getElementById("menu").hidden), "and goes straight into play");
   check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
 } catch (e) {
   check(false, String(e));

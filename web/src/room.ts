@@ -19,7 +19,18 @@ function options(): PeerOptions {
 export function newCode(): string {
   let s = "";
   for (let i = 0; i < 4; i++) s += LETTERS[Math.floor(Math.random() * LETTERS.length)];
-  return s;
+  // Codes starting QP are kept for Quick Play.
+  return s.startsWith("QP") ? newCode() : s;
+}
+
+/** Quick Play's public rooms, tried in this order: the first with room takes you, or you open the first free one. */
+export const QUICK_SLOTS = ["QPAA", "QPAB", "QPAC", "QPAD", "QPAE", "QPAF", "QPAG", "QPAH"];
+
+/** Why opening or joining a room failed: "taken" (a fixed code is in use), "missing" (no such room) or other. */
+export class RoomError extends Error {
+  constructor(message: string, readonly why: "taken" | "missing" | "other") {
+    super(message);
+  }
 }
 
 export function cleanCode(s: string): string {
@@ -73,10 +84,10 @@ export class HostRoom {
     }, 1000);
   }
 
-  /** Open a room under a fresh code (trying again if the code is taken). */
-  static open(tries = 4): Promise<HostRoom> {
+  /** Open a room under a fresh code (trying again if the code is taken), or under `fixed` (failing if taken). */
+  static open(tries = 4, fixed?: string): Promise<HostRoom> {
     return new Promise((resolve, reject) => {
-      const code = newCode();
+      const code = fixed ?? newCode();
       const peer = new Peer(PREFIX + code, options());
       peer.on("open", () => {
         const room = new HostRoom(peer, code);
@@ -84,10 +95,13 @@ export class HostRoom {
         resolve(room);
       });
       peer.on("error", (e: { type?: string }) => {
-        if (e.type === "unavailable-id" && tries > 0) {
+        if (e.type === "unavailable-id" && fixed) {
+          peer.destroy();
+          reject(new RoomError(`Room ${code} is taken.`, "taken"));
+        } else if (e.type === "unavailable-id" && tries > 0) {
           peer.destroy();
           HostRoom.open(tries - 1).then(resolve, reject);
-        } else reject(new Error(describe(e)));
+        } else reject(new RoomError(describe(e), "other"));
       });
     });
   }
@@ -161,16 +175,16 @@ export class GuestRoom {
     }, 1000);
   }
 
-  static join(code: string, name: string): Promise<GuestRoom> {
+  static join(code: string, name: string, wait = 20000): Promise<GuestRoom> {
     return new Promise((resolve, reject) => {
       const peer = new Peer(options());
       let room: GuestRoom | undefined;
       const timer = setTimeout(() => {
         if (!room) {
           peer.destroy();
-          reject(new Error("Could not reach the room. Check the code, or the host's network may block direct connections."));
+          reject(new RoomError("Could not reach the room. Check the code, or the host's network may block direct connections.", "other"));
         }
-      }, 20000);
+      }, wait);
       peer.on("open", () => {
         const conn = peer.connect(PREFIX + code, { reliable: true });
         conn.on("open", () => {
@@ -193,7 +207,7 @@ export class GuestRoom {
         else {
           clearTimeout(timer);
           peer.destroy();
-          reject(new Error(e.type === "peer-unavailable" ? `There is no room ${code}.` : describe(e)));
+          reject(e.type === "peer-unavailable" ? new RoomError(`There is no room ${code}.`, "missing") : new RoomError(describe(e), "other"));
         }
       });
     });
