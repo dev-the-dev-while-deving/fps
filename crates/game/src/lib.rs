@@ -50,6 +50,9 @@ pub struct Input {
     /// Where the player looks: yaw from +x towards +y and pitch up, radians.
     pub yaw: f32,
     pub pitch: f32,
+    /// Lean around a corner: -1 left to 1 right (0 upright).
+    #[serde(default)]
+    pub lean: f32,
 }
 
 pub const RADIUS: f32 = 0.35;
@@ -84,6 +87,11 @@ const MANTLE_SPEED: f32 = 5.0;
 pub const WALL_RUN_TIME: f32 = 1.1;
 const WALL_GRAVITY: f32 = 0.2;
 const WALL_KICK: f32 = 5.5;
+/// Leaning: how far the head and shoulders move out at a full lean, how fast a lean comes on, and the most
+/// speed while leaning (a careful walk).
+pub const LEAN_REACH: f32 = 0.42;
+const LEAN_RATE: f32 = 7.0;
+pub const LEAN_SPEED: f32 = 3.2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Player {
@@ -95,6 +103,8 @@ pub struct Player {
     pub on_ground: bool,
     /// Current height of the body (between crouching and standing).
     pub height: f32,
+    /// How far over they lean, -1 (left) to 1 (right).
+    pub lean: f32,
     pub moves: Moves,
 }
 
@@ -117,7 +127,7 @@ pub struct Moves {
 
 impl Player {
     pub fn new(pos: Vec3, yaw: f32) -> Self {
-        Self { pos, vel: Vec3::ZERO, yaw, pitch: 0.0, on_ground: false, height: STAND_HEIGHT, moves: Moves { wall_left: WALL_RUN_TIME, ..Default::default() } }
+        Self { pos, vel: Vec3::ZERO, yaw, pitch: 0.0, on_ground: false, height: STAND_HEIGHT, lean: 0.0, moves: Moves { wall_left: WALL_RUN_TIME, ..Default::default() } }
     }
 
     /// Sliding, mantling or wall-running (for animation and the HUD).
@@ -128,9 +138,19 @@ impl Player {
         self.moves.wall.is_some()
     }
 
-    /// Where the eyes are.
+    /// Unit vector to the player's right, on the ground plane.
+    pub fn right(&self) -> Vec3 {
+        Vec3::new(self.yaw.sin(), -self.yaw.cos(), 0.0)
+    }
+
+    /// How far the head and shoulders are moved sideways (and down) by the lean.
+    pub fn lean_offset(&self) -> Vec3 {
+        self.right() * (self.lean * LEAN_REACH) - Vec3::Z * (0.07 * self.lean.abs())
+    }
+
+    /// Where the eyes are (out to the side when leaning).
     pub fn eye(&self) -> Vec3 {
-        self.pos + Vec3::Z * (self.height - (STAND_HEIGHT - EYE))
+        self.pos + Vec3::Z * (self.height - (STAND_HEIGHT - EYE)) + self.lean_offset()
     }
 
     /// Unit vector the player looks along.
@@ -172,12 +192,35 @@ impl Player {
         }
         let crouched = self.height < STAND_HEIGHT - 0.1;
 
+        // Lean: only standing or crouched on the ground, and never into a wall.
+        let busy = self.moves.slide > 0.0 || self.moves.mantle.is_some() || self.moves.wall.is_some() || !self.on_ground;
+        let want = if busy { 0.0 } else { input.lean.clamp(-1.0, 1.0) };
+        let step = LEAN_RATE * dt;
+        let mut lean = self.lean + (want - self.lean).clamp(-step, step);
+        if lean != 0.0 {
+            // The head's box at that lean must be clear; ease off until it is.
+            let head = |l: f32| {
+                let c = self.pos + Vec3::Z * (self.height - 0.25) + self.right() * (l * LEAN_REACH);
+                Aabb::new(c - Vec3::splat(0.14), c + Vec3::splat(0.14))
+            };
+            while lean.abs() > 0.02 && blocked(world, &head(lean)) {
+                lean -= 0.1 * lean.signum();
+            }
+            if lean.abs() <= 0.02 {
+                lean = 0.0;
+            }
+        }
+        self.lean = lean;
+        let leaning = self.lean.abs() > 0.15;
+
         // Wished direction on the ground plane.
         let fwd = Vec3::new(self.yaw.cos(), self.yaw.sin(), 0.0);
         let right = Vec3::new(fwd.y, -fwd.x, 0.0);
         let wish = (fwd * input.forward + right * input.right).clamp_length_max(1.0);
         let max_speed = if crouched {
             CROUCH_SPEED
+        } else if leaning {
+            LEAN_SPEED
         } else if input.sprint && input.forward > 0.3 {
             SPRINT_SPEED
         } else {

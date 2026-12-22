@@ -209,6 +209,18 @@ impl Game {
         Ok(Self::with_look(gpu, look, backend))
     }
 
+    /// Graphics quality: 0 Performance (the half-resolution pixel look, light tracing off), 1 Balanced (full
+    /// resolution, light tracing), 2 High (full resolution, full tracing: reflections, occlusion, bounce light).
+    pub fn set_quality(&mut self, q: u32) {
+        self.style = if q == 0 { Look::style().0 } else { Look::style_hd() };
+        #[cfg(target_arch = "wasm32")]
+        self.gpu.renderer.set_trace_level(match q {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        });
+    }
+
     /// "WebGPU" or "WebGL2".
     pub fn backend(&self) -> String {
         self.backend.clone()
@@ -298,6 +310,12 @@ impl Game {
 
     /// This frame's controls: movement keys as -1..1 axes, the buttons held, how far the mouse turned the view
     /// since the last frame (radians, right and up positive), and the gun slot asked for (1 to 5, 0 for none).
+    #[allow(clippy::too_many_arguments)]
+    /// Lean: -1 left, 1 right, 0 upright (Q and E).
+    pub fn set_lean(&mut self, lean: f32) {
+        self.input.lean = lean.clamp(-1.0, 1.0);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn set_input(
         &mut self,
@@ -793,6 +811,8 @@ impl Game {
         if p.sliding() {
             roll += 0.04;
         }
+        // Leaning tips the view the same way.
+        roll += p.lean * 0.16;
         if !alive {
             roll = 0.0;
         }
@@ -944,7 +964,7 @@ impl Game {
             };
             (clip, t, false)
         };
-        Figure { team: self.side(i), body: i % afterglow_look::CHARACTERS.len(), at: f.body.pos, yaw: f.body.yaw, clip, time, hold, weapon: f.weapon }
+        Figure { team: self.side(i), body: i % afterglow_look::CHARACTERS.len(), at: f.body.pos, yaw: f.body.yaw, clip, time, hold, weapon: f.weapon, lean: f.body.lean }
     }
 
     /// Turn events into effects, recoil and the HUD's flashes.

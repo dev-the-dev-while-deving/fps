@@ -44,6 +44,7 @@ const errors = [];
 async function open(name, at) {
   const ctx = await browser.newContext({ viewport: { width: 800, height: 450 } });
   const page = await ctx.newPage();
+  await page.addInitScript(() => localStorage.setItem("afterglow-quality", "0"));
   page.on("pageerror", (e) => errors.push(`${name}: ${e}`));
   page.on("console", (m) => m.type() === "error" && errors.push(`${name}: ${m.text()}`));
   await page.goto(at);

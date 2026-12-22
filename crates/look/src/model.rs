@@ -524,6 +524,7 @@ impl Model {
         arm: [usize; 3],
         grip: Vec3,
         shoulder: Option<([usize; 3], f32)>,
+        lean: Option<(usize, f32)>,
     ) -> (Vec<Mat4>, Mat4) {
         let mut local = match clip.and_then(|c| self.clips.get(c)) {
             Some(c) => self.local_at(c, time),
@@ -531,6 +532,14 @@ impl Model {
         };
         let to_gltf = GLTF_TO_WORLD.inverse();
         let mut g = globals(&local, &self.parents);
+        if let Some((spine, roll)) = lean.filter(|l| l.1.abs() > 1e-3) {
+            // Roll the upper body about the way the figure faces (+x), at the spine: arms, head and gun go with it.
+            let axis = to_gltf.transform_vector3(Vec3::X).normalize();
+            let q = Quat::from_axis_angle(axis, roll);
+            let parent = self.parents[spine].map_or(Quat::IDENTITY, |p| g[p].to_scale_rotation_translation().1);
+            local[spine].r = (parent.inverse() * q * parent * local[spine].r).normalize();
+            g = globals(&local, &self.parents);
+        }
         let mut held = held_frame(GLTF_TO_WORLD * g[weapon]);
         if let Some((gun_arm, ahead)) = shoulder {
             // The figure faces +x: the hand goes that far ahead of the shoulder, a little in and down.

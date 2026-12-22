@@ -611,6 +611,15 @@ async function start() {
     localStorage.setItem("afterglow-sens", String(sensitivity));
     showSens();
   });
+  // Graphics quality: High by default on WebGPU, Balanced on WebGL2; remembered once chosen.
+  const qualitySelect = $<HTMLSelectElement>("#quality");
+  const savedQuality = localStorage.getItem("afterglow-quality");
+  qualitySelect.value = savedQuality ?? (game.backend() === "WebGPU" ? "2" : "1");
+  game.set_quality(Number(qualitySelect.value));
+  qualitySelect.addEventListener("change", () => {
+    localStorage.setItem("afterglow-quality", qualitySelect.value);
+    game.set_quality(Number(qualitySelect.value));
+  });
   const volInput = $<HTMLInputElement>("#vol");
   const showVol = () => ($("#vol-val").textContent = `${Math.round(audio.getVolume() * 100)}%`);
   volInput.value = String(audio.getVolume());
@@ -788,6 +797,7 @@ async function start() {
       playing && aiming,
       playing ? pendingSwitch : 0,
     );
+    game.set_lean(playing ? axis(["KeyE"], ["KeyQ"]) : 0);
     game.press(playing ? pendingBuy : 0, playing && callStrike);
     turnRight = turnUp = 0;
     reloadPressed = clicked = false;

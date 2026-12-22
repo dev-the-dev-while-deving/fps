@@ -25,6 +25,8 @@ const url = `http://localhost:${server.address().port}/`;
 
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+// The software GPU here is slow at full resolution: run the checks on the Performance setting (QUALITY=n to change).
+await page.addInitScript((q) => localStorage.setItem("afterglow-quality", q), process.env.QUALITY ?? "0");
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));

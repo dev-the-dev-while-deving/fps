@@ -142,8 +142,6 @@ const REGEN_DELAY: f32 = 4.0;
 const REGEN: f32 = 25.0;
 /// Seconds the result shows before the next match starts.
 pub const BETWEEN_MATCHES: f32 = 8.0;
-/// A head is the top of the body.
-const HEAD: f32 = 0.26;
 
 /// How a match is played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,10 +327,87 @@ impl Fighter {
         self.body.bounds()
     }
 
+    /// The body as shots see it: a head, a torso, the legs and the arms out holding the gun, each a capsule
+    /// (two ends and a radius). They follow crouching, sliding and leaning, so a shot lands where the body is
+    /// drawn. Cheap first test: the whole body's box, widened for a lean.
+    pub fn parts(&self) -> [(Part, Vec3, Vec3, f32); 4] {
+        let b = &self.body;
+        let h = b.height;
+        let lean = b.lean_offset();
+        let feet = b.pos;
+        let hips = feet + Vec3::Z * (h * 0.52);
+        let neck = feet + Vec3::Z * (h * 0.76) + lean * 0.75;
+        let head = feet + Vec3::Z * (h - 0.13) + lean;
+        let look = Vec3::new(b.yaw.cos(), b.yaw.sin(), 0.0);
+        let chest = feet + Vec3::Z * (h * 0.72) + lean * 0.7;
+        [
+            (Part::Head, head - Vec3::Z * 0.04, head + Vec3::Z * 0.03, 0.13),
+            (Part::Torso, hips, neck, 0.2),
+            (Part::Legs, feet + Vec3::Z * 0.12, hips, 0.19),
+            (Part::Arms, chest + b.right() * 0.12, chest + look * 0.5 - Vec3::Z * 0.05, 0.09),
+        ]
+    }
+
+    /// Where a ray first meets this body, and which part it meets.
+    pub fn ray_hit(&self, from: Vec3, dir: Vec3) -> Option<(f32, Part)> {
+        let mut wide = self.hitbox();
+        let reach = Vec3::new(crate::LEAN_REACH + 0.6, crate::LEAN_REACH + 0.6, 0.1);
+        wide.min -= reach;
+        wide.max += reach;
+        wide.ray(from, dir)?;
+        self.parts()
+            .into_iter()
+            .filter_map(|(p, a, b, r)| capsule_ray(from, dir, a, b, r).map(|t| (t, p)))
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+    }
+
     /// A point to aim at: the chest.
     fn chest(&self) -> Vec3 {
         self.body.pos + Vec3::Z * (self.body.height * 0.72)
     }
+}
+
+/// Which part of a body a shot struck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Head,
+    Torso,
+    Legs,
+    Arms,
+}
+
+impl Part {
+    /// Damage for this part, as a share of the gun's body damage (the head uses the gun's own multiplier).
+    pub fn scale(self, w: &Weapon) -> f32 {
+        match self {
+            Part::Head => w.headshot,
+            Part::Torso => 1.0,
+            Part::Arms => 0.9,
+            Part::Legs => 0.8,
+        }
+    }
+}
+
+/// Distance along a ray (`dir` a unit vector) to a capsule from `a` to `b` of radius `r`, if it meets it.
+pub fn capsule_ray(from: Vec3, dir: Vec3, a: Vec3, b: Vec3, r: f32) -> Option<f32> {
+    // The closest approach between the ray and the segment; hit if within r, then back off to the surface.
+    let ab = b - a;
+    let ao = from - a;
+    let d_ab = dir.dot(ab);
+    let len2 = ab.length_squared().max(1e-9);
+    let denom = len2 - d_ab * d_ab;
+    let mut t = if denom.abs() > 1e-9 { (ab.dot(ao) * d_ab - len2 * dir.dot(ao)) / denom } else { -dir.dot(ao) };
+    t = t.max(0.0);
+    let s = ((ao + dir * t).dot(ab) / len2).clamp(0.0, 1.0);
+    // With the segment point fixed, the ray's closest point to it.
+    let c = a + ab * s;
+    let tc = (c - from).dot(dir).max(0.0);
+    let miss2 = (from + dir * tc - c).length_squared();
+    if miss2 > r * r {
+        return None;
+    }
+    let back = (r * r - miss2).sqrt();
+    Some((tc - back).max(0.0))
 }
 
 /// Something that happened this step, for effects, sounds and the kill feed.
@@ -704,7 +779,7 @@ impl Match {
         let mut t = self.world.raycast(from, dir, 200.0).unwrap_or(120.0);
         for (j, o) in self.fighters.iter().enumerate() {
             if j != i && o.alive && o.team != f.team {
-                if let Some(u) = o.hitbox().ray(from, dir) {
+                if let Some((u, _)) = o.ray_hit(from, dir) {
                     t = t.min(u);
                 }
             }
@@ -927,26 +1002,25 @@ impl Match {
                 // Sparks where it went in.
                 self.events.push(Event::Shot { by: i, from, to: from + dir * t, hit: None });
             }
-            let mut best = (wall, None);
+            let mut best = (wall, None, Part::Torso);
             for (j, o) in self.fighters.iter().enumerate() {
                 if j == i || !o.alive || o.team == self.fighters[i].team {
                     continue;
                 }
-                if let Some(t) = o.hitbox().ray(from, dir) {
+                if let Some((t, part)) = o.ray_hit(from, dir) {
                     if t < best.0 {
-                        best = (t, Some(j));
+                        best = (t, Some(j), part);
                     }
                 }
             }
             let to = from + dir * best.0;
             self.events.push(Event::Shot { by: i, from, to, hit: best.1 });
             if let Some(v) = best.1 {
-                let top = self.fighters[v].body.pos.z + self.fighters[v].body.height;
-                let head = to.z > top - HEAD;
+                let head = best.2 == Part::Head;
                 let (near, far, least) = w.falloff;
                 let k = ((best.0 - near) / (far - near)).clamp(0.0, 1.0);
                 let pierced = if through.is_some_and(|t| t < best.0) { PIERCED } else { 1.0 };
-                let amount = w.damage * pierced * (1.0 - k * (1.0 - least)) * if head { w.headshot } else { 1.0 };
+                let amount = w.damage * pierced * (1.0 - k * (1.0 - least)) * best.2.scale(&w);
                 match dealt.iter_mut().find(|d| d.0 == v) {
                     Some(d) => {
                         d.1 += amount;
@@ -1353,6 +1427,24 @@ mod tests {
     }
 
     #[test]
+    fn shots_hit_the_part_they_aim_at_and_follow_a_lean() {
+        let mut f = Fighter::new("T", 1, Vec3::new(10.0, 0.0, 0.0), std::f32::consts::PI, None);
+        let from = Vec3::new(0.0, 0.0, 0.0);
+        let at = |z: f32, y: f32| (Vec3::new(10.0, y, z) - from).normalize();
+        let eye = f.eye();
+        assert_eq!(f.ray_hit(from + Vec3::Z * eye.z, Vec3::X).map(|h| h.1), Some(Part::Head));
+        assert_eq!(f.ray_hit(from, at(1.2, 0.0)).map(|h| h.1), Some(Part::Torso));
+        assert_eq!(f.ray_hit(from, at(0.4, 0.0)).map(|h| h.1), Some(Part::Legs));
+        assert!(f.ray_hit(from, at(1.5, 0.6)).is_none(), "beside the body is a miss");
+        // Facing -x, their right is +y: leaning right puts the head out there.
+        f.body.lean = 1.0;
+        let head = f.eye();
+        assert!(head.y > 0.35);
+        assert_eq!(f.ray_hit(from, (head - from).normalize()).map(|h| h.1), Some(Part::Head));
+        assert!(f.ray_hit(from + Vec3::Z * 1.62, Vec3::X).is_none_or(|h| h.1 != Part::Head), "the head moved out of the old line");
+    }
+
+    #[test]
     fn a_scattergun_blast_is_eight_pellets_and_kills_up_close() {
         let (w, s, a) = arena();
         let mut m = Match::new(w, s, a, Mode::Team, &["You".into()], 6);
@@ -1367,7 +1459,8 @@ mod tests {
         m.fighters[e].body = Player::new(Vec3::new(6.0, 0.0, 0.0), 0.0);
         m.fighters[0].body = Player::new(Vec3::new(3.0, 0.0, 0.0), 0.0);
         m.fighters[0].weapon = SCATTERGUN;
-        m.controls[0] = Controls { fire: true, ..Default::default() };
+        // Aimed at the upper chest.
+        m.controls[0] = Controls { fire: true, input: Input { pitch: -0.08, ..Default::default() }, ..Default::default() };
         m.step(1.0 / 60.0);
         assert_eq!(m.events.iter().filter(|e| matches!(e, Event::Shot { .. })).count(), 8);
         assert!(!m.fighters[e].alive, "a point-blank blast kills");

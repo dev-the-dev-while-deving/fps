@@ -16,6 +16,8 @@ pub struct FighterSnap {
     pub yaw: f32,
     pub pitch: f32,
     pub height: f32,
+    #[serde(default)]
+    pub lean: f32,
     pub on_ground: bool,
     pub health: f32,
     pub alive: bool,
@@ -101,6 +103,7 @@ impl Match {
                         yaw: f.body.yaw,
                         pitch: f.body.pitch,
                         height: f.body.height,
+                        lean: f.body.lean,
                         on_ground: f.body.on_ground,
                         health: f.health,
                         alive: f.alive,
@@ -206,7 +209,7 @@ impl Match {
                 }
                 continue;
             }
-            f.body = Player { pos: host, vel: Vec3::from(n.vel), yaw: n.yaw, pitch: n.pitch, on_ground: n.on_ground, height: n.height, moves: f.body.moves };
+            f.body = Player { pos: host, vel: Vec3::from(n.vel), yaw: n.yaw, pitch: n.pitch, on_ground: n.on_ground, height: n.height, lean: n.lean, moves: f.body.moves };
         }
         s.events
             .iter()

@@ -146,12 +146,15 @@ pub struct Rig {
     /// For a ragdoll: each part's start and end node (see [`physics::PARTS`]), and the part each node moves with.
     parts: Option<[(usize, usize); 11]>,
     part_of: Vec<usize>,
+    /// The bone the upper body leans from.
+    spine: Option<usize>,
 }
 
 impl Rig {
     pub fn upload(r: &mut Renderer, device: &apex_render::wgpu::Device, model: Model) -> Self {
         let meshes = model.pieces.iter().map(|p| r.add_mesh(device, &p.mesh)).collect();
         let weapon = model.node("Weapon");
+        let spine = ["Torso", "Chest", "Spine", "Spine1"].iter().find_map(|n| model.node(n));
         let off_arm = match (model.node("UpperArm.L"), model.node("LowerArm.L"), model.node("Hand.L")) {
             (Some(a), Some(b), Some(c)) => Some([a, b, c]),
             _ => None,
@@ -185,7 +188,7 @@ impl Rig {
                 0
             })
             .collect();
-        Self { model, meshes, weapon, off_arm, gun_arm, parts, part_of }
+        Self { model, meshes, weapon, off_arm, gun_arm, parts, part_of, spine }
     }
 
     fn clip_time(&self, clip: Option<usize>, time: f32, hold: bool) -> f32 {
@@ -227,7 +230,7 @@ impl Rig {
         let (pieces, held) = self.model.pose_with(clip, time, &nodes);
         for ((m, mesh), piece) in pieces.into_iter().zip(&self.meshes).zip(&self.model.pieces) {
             let part = piece.bone.map_or(0, |(b, _)| self.part_of.get(b).copied().unwrap_or(0));
-            let color = if piece.glow { [1.0, 1.0, 1.0, 0.45] } else { [1.0; 4] };
+            let color = if piece.glow { [1.0, 1.0, 1.0, 0.45] } else { SUIT_FINISH };
             out.push(DrawItem { mesh: *mesh, model: moves[part] * place * m, color });
         }
         let part = self.weapon.map_or(6, |w| self.part_of.get(w).copied().unwrap_or(6));
@@ -238,6 +241,12 @@ impl Rig {
     /// gun goes (barrel along +x, up +z), if the model has a hand for one. With `grip` (a point in that frame, and
     /// for a long gun how far ahead of the shoulder the gun hand goes) the other hand holds the gun there too.
     pub fn items(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool, grip: Option<(Vec3, Option<f32>)>, out: &mut Vec<DrawItem>) -> Option<Mat4> {
+        self.items_leaning(at, yaw, clip, time, hold, grip, 0.0, out)
+    }
+
+    /// [`Rig::items`] with the upper body leant over by `lean` (-1 left to 1 right).
+    #[allow(clippy::too_many_arguments)]
+    pub fn items_leaning(&self, at: Vec3, yaw: f32, clip: Option<usize>, time: f32, hold: bool, grip: Option<(Vec3, Option<f32>)>, lean: f32, out: &mut Vec<DrawItem>) -> Option<Mat4> {
         // A clip that plays once (dying) stops on its last frame instead of looping.
         let time = self.clip_time(clip, time, hold);
         // The kit's characters face +x once turned into game axes, the same way the game's yaw 0 faces.
@@ -245,7 +254,7 @@ impl Rig {
         let (pieces, held) = match (self.weapon, self.off_arm, grip) {
             (Some(w), Some(arm), Some((grip, ahead))) if !hold => {
                 let shoulder = self.gun_arm.zip(ahead);
-                let (pieces, held) = self.model.pose_two_hands(clip, time, w, arm, grip, shoulder);
+                let (pieces, held) = self.model.pose_two_hands(clip, time, w, arm, grip, shoulder, self.spine.map(|sp| (sp, -lean * LEAN_ROLL)));
                 (pieces, Some(held))
             }
             _ => {
@@ -256,12 +265,36 @@ impl Rig {
             }
         };
         for ((m, mesh), piece) in pieces.into_iter().zip(&self.meshes).zip(&self.model.pieces) {
-            let color = if piece.glow { [1.0, 1.0, 1.0, 0.45] } else { [1.0; 4] };
+            let color = if piece.glow { [1.0, 1.0, 1.0, 0.45] } else { SUIT_FINISH };
             out.push(DrawItem { mesh: *mesh, model: place * m, color });
         }
         held.map(|m| place * m)
     }
 }
+
+/// The gun pack comes in toy-like white and orange: turn its neutrals into gunmetal (white bodies become a
+/// mid steel, darker parts near-black polymer) and keep its saturated colours as small accents, a touch deeper.
+fn refinish(mesh: &mut apex_render::mesh::MeshData) {
+    for v in &mut mesh.vertices {
+        let [r, g, b] = v.color;
+        let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if hi - lo > 0.25 {
+            v.color = [r * 0.85, g * 0.8, b * 0.8];
+        } else {
+            let k = 0.07 + 0.36 * lum * lum;
+            v.color = [k * 0.95, k, k * 1.08];
+        }
+    }
+}
+
+/// Guns are drawn as glossy enamel (the renderer's clear-coat material) so they catch the sun and the neon.
+/// How far a full lean rolls the upper body, radians.
+pub const LEAN_ROLL: f32 = 0.42;
+
+const GUN_FINISH: [f32; 4] = [1.0, 1.0, 1.0, 4.0];
+/// Characters too: their suits and armour read as coated rather than chalky.
+const SUIT_FINISH: [f32; 4] = [1.0, 1.0, 1.0, 4.0];
 
 /// Another player as the renderer needs them.
 #[derive(Clone, Copy, Debug)]
@@ -279,6 +312,8 @@ pub struct Figure {
     pub hold: bool,
     /// The gun in their hands (an index into [`GUNS`]).
     pub weapon: usize,
+    /// How far over they lean, -1 (left) to 1 (right).
+    pub lean: f32,
 }
 
 /// A short-lived effect of the fighting, `age` seconds old.
@@ -390,7 +425,8 @@ impl Look {
         for (bytes, len, turn) in GUNS {
             let m = Model::from_glb(bytes)?;
             let fix = gun_frame(&m, len, turn);
-            let mesh = m.merged();
+            let mut mesh = m.merged();
+            refinish(&mut mesh);
             let top = mesh.vertices.iter().map(|v| fix.transform_point3(Vec3::from(v.pos)).z).fold(0.0f32, f32::max);
             gun_tops.push(top);
             guns.push((r.add_mesh(device, &mesh), fix));
@@ -452,15 +488,31 @@ impl Look {
         (s, a)
     }
 
+    /// The high-fidelity look: the same dawn, drawn at full resolution in full colour with smooth light, so the
+    /// screen-space reflections, occlusion, bloom and tone map carry the picture instead of a palette.
+    pub fn style_hd() -> StyleDials {
+        let (mut s, _) = Self::style();
+        s.pixel_size = 1;
+        s.palette.clear();
+        s.light_steps = 0;
+        s.dither = 0.0;
+        s.outline_strength = 0.28;
+        s.saturation = 1.08;
+        s.contrast = 1.06;
+        s.grain = 0.04;
+        s.vignette = 0.3;
+        s
+    }
+
     pub fn scene(&self, v: &View, atmo: Atmosphere) -> Scene {
         let mut items = self.static_items.clone();
         for f in &v.figures {
             let rig = &self.characters[f.body % self.characters.len()][f.team.min(1)];
             let w = f.weapon.min(self.guns.len() - 1);
-            if let Some(hand) = rig.items(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, Some(off_hand(w)), &mut items) {
+            if let Some(hand) = rig.items_leaning(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, Some(off_hand(w)), f.lean, &mut items) {
                 let gun = hand * HAND_TO_GUN;
                 let (mesh, fix) = self.guns[w];
-                items.push(DrawItem { mesh, model: gun * fix, color: [1.0; 4] });
+                items.push(DrawItem { mesh, model: gun * fix, color: GUN_FINISH });
             }
         }
 
@@ -469,7 +521,7 @@ impl Look {
             let w = f.weapon.min(self.guns.len() - 1);
             if let Some(held) = rig.ragdoll_items(f.at, f.yaw, rig.model.clip(f.clip), f.time, f.hold, moves, &mut items) {
                 let (mesh, fix) = self.guns[w];
-                items.push(DrawItem { mesh, model: held * HAND_TO_GUN * fix, color: [1.0; 4] });
+                items.push(DrawItem { mesh, model: held * HAND_TO_GUN * fix, color: GUN_FINISH });
             }
         }
         for &(model, color) in &v.loose {
@@ -508,7 +560,7 @@ impl Look {
             * Mat4::from_scale(Vec3::splat(0.8));
         if !v.no_gun {
             let (mesh, fix) = self.guns[wi];
-            items.push(DrawItem { mesh, model: grip * fix, color: [1.0; 4] });
+            items.push(DrawItem { mesh, model: grip * fix, color: GUN_FINISH });
             if v.optic == 1 || v.optic == 2 {
                 sight_items(self.boxes, grip, self.gun_tops[wi], GUNS[wi].1, v.optic, &mut items);
             }
