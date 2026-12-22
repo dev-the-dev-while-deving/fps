@@ -383,6 +383,11 @@ pub struct View {
     pub aim: f32,
     pub lag: (f32, f32),
     pub land: f32,
+    /// Breach: the two sites (middles on the ground, and their radius), and the charge when it lies or is planted
+    /// somewhere (where, planted or not, and seconds of fuse left).
+    pub sites: Vec<Vec3>,
+    pub site_radius: f32,
+    pub charge: Option<(Vec3, bool, f32)>,
 }
 
 /// Everything loaded for drawing a match.
@@ -653,6 +658,39 @@ impl Look {
                         });
                     }
                 }
+            }
+        }
+        // Breach sites: a ring of light on the ground, letter posts at its edge, and a soft column overhead.
+        for (k, &c) in v.sites.iter().enumerate() {
+            let r = v.site_radius;
+            let col = if k == 0 { [1.0, 0.62, 0.3, 0.0] } else { [0.25, 0.85, 1.0, 0.0] };
+            let segs = 36;
+            for n in 0..segs {
+                let a = n as f32 / segs as f32 * std::f32::consts::TAU;
+                let p = c + Vec3::new(a.cos() * r, a.sin() * r, 0.03);
+                let dash = if n % 2 == 0 { 0.75 } else { 0.35 };
+                items.push(DrawItem {
+                    mesh: self.boxes,
+                    model: Mat4::from_scale_rotation_translation(Vec3::new(r * 0.17 * dash, 0.09, 0.025), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2), p),
+                    color: [col[0] * 0.9, col[1] * 0.9, col[2] * 0.9, 0.0],
+                });
+            }
+            // A post with a lit cap: one for A, two for B, so the sites read apart at a glance.
+            for post in 0..=k {
+                let p = c + Vec3::new(0.0, (post as f32 - k as f32 * 0.5) * 0.5, 0.0) + Vec3::new(r * 0.92, 0.0, 0.0);
+                items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.12, 0.12, 1.4), Quat::IDENTITY, p + Vec3::Z * 0.7), color: [0.12, 0.12, 0.14, 1.0] });
+                items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.16, 0.16, 0.18), Quat::IDENTITY, p + Vec3::Z * 1.45), color: col });
+            }
+        }
+        if let Some((at, planted, left)) = v.charge {
+            // The charge: a squat dark case with a light strip that blinks, faster as the fuse runs down.
+            let rate = if planted { 1.2 + 9.0 * (1.0 - (left / 40.0).clamp(0.0, 1.0)) } else { 0.8 };
+            let on = (v.time * rate * std::f32::consts::TAU).sin() > 0.0;
+            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.42, 0.3, 0.2), Quat::from_rotation_z(0.4), at + Vec3::Z * 0.1), color: [0.1, 0.1, 0.12, 4.0] });
+            let glow = if on { [1.0, 0.25, 0.2, 0.0] } else { [0.3, 0.06, 0.05, 0.0] };
+            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.3, 0.06, 0.03), Quat::from_rotation_z(0.4), at + Vec3::Z * 0.215), color: glow });
+            if planted && on {
+                items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.05, 0.05, 2.5), Quat::IDENTITY, at + Vec3::Z * 1.4), color: [1.0, 0.3, 0.2, 0.0] });
             }
         }
         // Sun-strikes coming down: a beam from the sky that narrows onto a ring on the ground.

@@ -5,6 +5,7 @@
 //! run in the browser (to predict) and on the server (to decide).
 
 pub mod combat;
+pub mod nav;
 pub mod net;
 
 use glam::Vec3;

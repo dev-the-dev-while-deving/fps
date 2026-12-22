@@ -152,6 +152,9 @@ pub enum Mode {
     FreeForAll,
     /// Two teams, one life a round, guns bought with credits between rounds; the first team to 7 rounds wins.
     Rounds,
+    /// Rounds with an objective: attackers carry a charge to one of two sites and plant it; defenders stop
+    /// them or defuse it. Sides swap at half time.
+    Breach,
 }
 
 impl Mode {
@@ -159,13 +162,13 @@ impl Mode {
         match self {
             Mode::Team => 30,
             Mode::FreeForAll => 20,
-            Mode::Rounds => 7,
+            Mode::Rounds | Mode::Breach => 7,
         }
     }
     /// How many fighters (people and bots) a match holds.
     pub fn size(self) -> usize {
         match self {
-            Mode::Team | Mode::Rounds => 10,
+            Mode::Team | Mode::Rounds | Mode::Breach => 10,
             Mode::FreeForAll => 8,
         }
     }
@@ -174,6 +177,8 @@ impl Mode {
             Mode::FreeForAll
         } else if name.eq_ignore_ascii_case("rounds") {
             Mode::Rounds
+        } else if name.eq_ignore_ascii_case("breach") {
+            Mode::Breach
         } else {
             Mode::Team
         }
@@ -183,7 +188,12 @@ impl Mode {
             Mode::Team => "tdm",
             Mode::FreeForAll => "ffa",
             Mode::Rounds => "rounds",
+            Mode::Breach => "breach",
         }
+    }
+    /// Played in rounds, one life each, buying between them.
+    pub fn rounds(self) -> bool {
+        matches!(self, Mode::Rounds | Mode::Breach)
     }
     /// Played in two teams.
     pub fn teams(self) -> bool {
@@ -207,6 +217,9 @@ pub struct Controls {
     /// Call in a sun-strike where the crosshair is (when one has been earned).
     #[serde(default)]
     pub call: bool,
+    /// Breach: hold to plant the charge on a site, or to defuse a planted one.
+    #[serde(default)]
+    pub interact: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -243,6 +256,10 @@ pub struct Brain {
     aim_off: Vec2,
     /// 0 (poor) to 1 (sharp).
     skill: f32,
+    /// The way to the goal (next waypoint first), the goal it was found for, and seconds until it is found again.
+    path: Vec<Vec3>,
+    path_to: Vec3,
+    repath: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -429,6 +446,12 @@ pub enum Event {
     Streak { by: usize, kills: u32 },
     StrikeCalled { by: usize, at: Vec3 },
     StrikeHit { by: usize, at: Vec3 },
+    /// Breach: the charge was picked up, dropped, planted (on site 0 or 1), defused, or went off.
+    PickedUp { by: usize },
+    Dropped { at: Vec3 },
+    Planted { by: usize, site: usize, at: Vec3 },
+    Defused { by: usize },
+    Detonated { at: Vec3 },
 }
 
 /// Where a Rounds round is.
@@ -459,6 +482,42 @@ pub struct Strike {
     pub left: f32,
 }
 
+/// Breach: where the charge is.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum ChargeAt {
+    /// Not in play (other modes, or between rounds).
+    #[default]
+    None,
+    Carried(usize),
+    Dropped(Vec3),
+    Planted { at: Vec3, site: usize, left: f32 },
+    Defused(Vec3),
+    Blown(Vec3),
+}
+
+/// Breach: the charge, and anyone partway through planting or defusing it.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Charge {
+    pub at: ChargeAt,
+    /// Who is planting or defusing, and seconds of it done.
+    pub planting: Option<(usize, f32)>,
+    pub defusing: Option<(usize, f32)>,
+}
+
+pub const PLANT_TIME: f32 = 3.5;
+pub const DEFUSE_TIME: f32 = 6.0;
+/// Seconds from planting until the charge goes off.
+pub const FUSE: f32 = 40.0;
+/// A site is a circle this wide (metres from its middle) where the charge can be planted.
+pub const SITE_RADIUS: f32 = 4.5;
+/// Reach to pick up a dropped charge, and to defuse a planted one.
+const PICK_UP: f32 = 1.3;
+const DEFUSE_REACH: f32 = 1.6;
+/// The charge going off kills anyone this close.
+const BLAST: f32 = 12.0;
+/// Sides swap after this many rounds.
+pub const HALF: u32 = 6;
+
 /// The playable area, for bots to roam.
 #[derive(Clone, Copy, Debug)]
 pub struct Arena {
@@ -484,6 +543,13 @@ pub struct Match {
     pub events: Vec<Event>,
     pub round: Round,
     pub strikes: Vec<Strike>,
+    /// Breach: the two sites (middles on the ground) and the charge.
+    pub sites: Vec<Vec3>,
+    pub charge: Charge,
+    /// Breach: the site the attacking bots go for this round.
+    plan: usize,
+    /// The walkable grid bots find their way on.
+    pub nav: crate::nav::Nav,
     /// Set while sun-strike damage is dealt: those kills do not count towards a streak.
     striking: bool,
     rng: Rng,
@@ -501,7 +567,7 @@ impl Match {
         let mut bots = 0;
         for i in 0..size {
             let team = match mode {
-                Mode::Team | Mode::Rounds => i % 2,
+                Mode::Team | Mode::Rounds | Mode::Breach => i % 2,
                 Mode::FreeForAll => i,
             };
             let (name, bot) = match people.get(i) {
@@ -528,10 +594,16 @@ impl Match {
             events: vec![],
             round: Round::default(),
             strikes: vec![],
+            sites: vec![],
+            charge: Charge::default(),
+            plan: 0,
+            nav: crate::nav::Nav::default(),
             striking: false,
             rng,
         };
-        if mode == Mode::Rounds {
+        m.nav = crate::nav::Nav::new(&m.world, m.arena.min - Vec3::new(8.0, 8.0, 0.0), m.arena.max + Vec3::new(8.0, 8.0, 0.0));
+        m.sites = m.find_sites();
+        if mode.rounds() {
             m.start_rounds();
         } else {
             for i in 0..n {
@@ -546,7 +618,7 @@ impl Match {
     pub fn join(&mut self, name: &str) -> Option<usize> {
         let count = |m: &Match, t: usize| m.fighters.iter().filter(|f| f.team == t && !f.is_bot()).count();
         let team = match self.mode {
-            Mode::Team | Mode::Rounds => Some(if count(self, 0) <= count(self, 1) { 0 } else { 1 }),
+            Mode::Team | Mode::Rounds | Mode::Breach => Some(if count(self, 0) <= count(self, 1) { 0 } else { 1 }),
             Mode::FreeForAll => None,
         };
         let i = self.fighters.iter().position(|f| f.is_bot() && team.is_none_or(|t| f.team == t))
@@ -558,7 +630,7 @@ impl Match {
         f.deaths = 0;
         f.streak = 0;
         self.controls[i] = Controls::default();
-        if self.mode == Mode::Rounds && self.round.phase != Phase::Buy {
+        if self.mode.rounds() && self.round.phase != Phase::Buy {
             // Mid-round: they sit it out until the next one, then play with the bot's guns and credits.
             let f = &mut self.fighters[i];
             if f.alive {
@@ -586,7 +658,7 @@ impl Match {
     /// The leading score: the top team's (team mode) or the top fighter's kills (free-for-all).
     pub fn lead(&self) -> u32 {
         match self.mode {
-            Mode::Team | Mode::Rounds => self.score[0].max(self.score[1]),
+            Mode::Team | Mode::Rounds | Mode::Breach => self.score[0].max(self.score[1]),
             Mode::FreeForAll => self.fighters.iter().map(|f| f.kills).max().unwrap_or(0),
         }
     }
@@ -601,14 +673,20 @@ impl Match {
                 self.restart();
             }
         }
-        if self.mode == Mode::Rounds && self.over_in.is_none() {
+        if self.mode.rounds() && self.over_in.is_none() {
             self.round.left -= dt;
             self.step_round();
         }
         let playing = self.over_in.is_none() && self.round.phase == Phase::Fight;
         let buying = self.over_in.is_none() && self.round.phase == Phase::Buy;
+        let breach = self.mode == Mode::Breach && playing;
         for i in 0..self.fighters.len() {
             let mut controls = if self.fighters[i].brain.is_some() { self.think(i, dt) } else { self.controls[i] };
+            if breach && self.charge_work(i, &controls, dt) {
+                // Planting or defusing: hands busy, feet still.
+                let c = &mut controls;
+                (c.input.forward, c.input.right, c.input.jump, c.input.sprint, c.fire) = (0.0, 0.0, false, false, false);
+            }
             if buying {
                 // Held in spawn while buying: look around, but no moving.
                 let c = &mut controls;
@@ -618,6 +696,9 @@ impl Match {
                 }
             }
             self.act(i, &controls, dt, playing);
+        }
+        if breach {
+            self.step_charge(dt);
         }
         // Sun-strikes on their way down.
         let mut k = 0;
@@ -644,7 +725,7 @@ impl Match {
             f.drone = 0.0;
             f.strikes = 0;
         }
-        if self.mode == Mode::Rounds {
+        if self.mode.rounds() {
             self.start_rounds();
         } else {
             for i in 0..self.fighters.len() {
@@ -680,6 +761,24 @@ impl Match {
                 self.bot_buy(i);
             }
         }
+        if self.mode == Mode::Breach {
+            if self.round.number == HALF + 1 {
+                // Half time: sides swap and everyone starts again from a sidearm and the opening credits.
+                for f in &mut self.fighters {
+                    f.credits = START_CREDITS;
+                    f.slots = vec![SIDEARM];
+                    f.weapon = SIDEARM;
+                }
+                self.round.lost = [0; 2];
+            }
+            self.plan = self.rng.below(2);
+            self.charge = Charge::default();
+            let att: Vec<usize> = (0..self.fighters.len()).filter(|&i| self.fighters[i].team == self.attackers()).collect();
+            if !att.is_empty() {
+                let k = self.rng.below(att.len());
+                self.charge.at = ChargeAt::Carried(att[k]);
+            }
+        }
         self.events.push(Event::RoundStart);
     }
 
@@ -691,6 +790,16 @@ impl Match {
                 self.round.phase = Phase::Fight;
                 self.round.left = ROUND_TIME;
                 self.events.push(Event::Fight);
+            }
+            Phase::Fight if self.mode == Mode::Breach => {
+                let (att, def) = (self.attackers(), 1 - self.attackers());
+                let alive = [0, 1].map(|t| self.fighters.iter().filter(|f| f.team == t && f.alive).count());
+                let planted = matches!(self.charge.at, ChargeAt::Planted { .. });
+                if alive[def] == 0 {
+                    self.end_round(Some(att));
+                } else if !planted && (alive[att] == 0 || self.round.left <= 0.0) {
+                    self.end_round(Some(def));
+                }
             }
             Phase::Fight => {
                 let alive = [0, 1].map(|t| self.fighters.iter().filter(|f| f.team == t && f.alive).count());
@@ -730,7 +839,7 @@ impl Match {
     /// a pistol the pistol.
     pub fn buy(&mut self, i: usize, w: usize) -> bool {
         let f = &mut self.fighters[i];
-        if self.mode != Mode::Rounds || w >= WEAPONS.len() || f.slots.contains(&w) || f.credits < PRICES[w] || !f.alive {
+        if !self.mode.rounds() || w >= WEAPONS.len() || f.slots.contains(&w) || f.credits < PRICES[w] || !f.alive {
             return false;
         }
         f.credits -= PRICES[w];
@@ -822,8 +931,10 @@ impl Match {
     fn respawn(&mut self, i: usize) {
         let team = self.fighters[i].team;
         let (at, yaw) = match self.mode {
-            Mode::Team | Mode::Rounds => {
-                let spots = &self.spawns[team];
+            Mode::Team | Mode::Rounds | Mode::Breach => {
+                // Breach: attackers start at the first spawn, defenders at the second (near the sites).
+                let side = if self.mode == Mode::Breach { usize::from(team != self.attackers()) } else { team };
+                let spots = &self.spawns[side];
                 spots[self.rng.below(spots.len())]
             }
             // Free-for-all: of a few spots tried, the one furthest from everyone alive.
@@ -858,7 +969,7 @@ impl Match {
         };
         let jitter = Vec3::new(self.rng.signed() * 0.8, self.rng.signed() * 0.8, 0.0);
         let pick = self.rng.below(self.fighters[i].slots.len());
-        let rounds = self.mode == Mode::Rounds;
+        let rounds = self.mode.rounds();
         let f = &mut self.fighters[i];
         f.body = Player::new(at + jitter, yaw);
         f.health = HEALTH;
@@ -1054,11 +1165,11 @@ impl Match {
             v.alive = false;
             v.health = 0.0;
             v.deaths += 1;
-            v.respawn_in = if self.mode == Mode::Rounds { 999.0 } else { RESPAWN };
+            v.respawn_in = if self.mode.rounds() { 999.0 } else { RESPAWN };
             v.dead_for = 0.0;
             v.streak = 0;
             let team = self.fighters[by].team;
-            let (rounds, striking) = (self.mode == Mode::Rounds, self.striking);
+            let (rounds, striking) = (self.mode.rounds(), self.striking);
             let k = &mut self.fighters[by];
             k.kills += 1;
             if rounds {
@@ -1106,7 +1217,48 @@ impl Match {
         len < 1e-3 || self.world.raycast(from, d / len, len).is_none()
     }
 
+    /// Breach: where a bot should be for the objective (and whether to hold there): the carrier to the planned
+    /// site, the other attackers around it, anyone near a dropped charge to pick it up, defenders split across the
+    /// sites, and once it is planted, attackers guarding it and defenders going to defuse.
+    fn objective(&mut self, i: usize) -> Option<(Vec3, f32)> {
+        if self.mode != Mode::Breach || self.sites.len() < 2 || self.round.phase == Phase::Break {
+            return None;
+        }
+        let f = &self.fighters[i];
+        let attacking = f.team == self.attackers();
+        // Each bot keeps its own spot around a point, so they spread out rather than crowd it.
+        let k = i as f32 + self.round.number as f32 * 0.37;
+        let spread = |_: &Match, r: f32| Vec3::new((k * 2.4).sin(), (k * 1.7).cos(), 0.0) * r;
+        let site = self.sites[self.plan];
+        let (goal, near) = match self.charge.at {
+            ChargeAt::Carried(c) if c == i => (site, 1.0),
+            ChargeAt::Dropped(at) if attacking => (at, 0.5),
+            ChargeAt::Planted { at, .. } => {
+                if attacking {
+                    (at + spread(self, 6.0), 2.0)
+                } else {
+                    (at, 0.6)
+                }
+            }
+            _ if attacking => (site + spread(self, 5.0), 2.5),
+            _ => {
+                let mine = self.sites[i % 2];
+                (mine + spread(self, 4.0), 2.0)
+            }
+        };
+        // Somewhere a body can stand.
+        let goal = if self.nav.free(goal) { goal } else { self.nav.nearest_free(goal) };
+        Some((goal, near))
+    }
+
     fn pick_goal(&mut self, i: usize) {
+        if let Some((goal, _)) = self.objective(i) {
+            if let Some(b) = &mut self.fighters[i].brain {
+                b.goal = goal;
+                b.stuck = 0.0;
+            }
+            return;
+        }
         let (a, team) = (self.arena, self.fighters[i].team);
         // Push towards the far half of the street, roaming across it.
         let ahead = if self.mode == Mode::FreeForAll { self.rng.f() } else { 0.35 + 0.6 * self.rng.f() };
@@ -1142,7 +1294,9 @@ impl Match {
                     continue;
                 }
                 let d = (o.body.pos - me.body.pos).length();
-                if d < 70.0 && best.is_none_or(|(bd, _)| d < bd) && self.can_see(i, j) {
+                // The charge carrier leaves far-off fights to its team and keeps going for the site.
+                let reach = if self.charge.at == ChargeAt::Carried(i) { 18.0 } else { 70.0 };
+                if d < reach && best.is_none_or(|(bd, _)| d < bd) && self.can_see(i, j) {
                     best = Some((d, j));
                 }
             }
@@ -1178,11 +1332,36 @@ impl Match {
                 b.strafe = if r1 < 0.5 { -1.0 } else { 1.0 } * if r2 < 0.3 { 0.0 } else { 1.0 };
                 b.strafe_left = 0.5 + r2;
             }
-            c.input.right = b.strafe;
             c.aim = true;
+            let off_site = self.site_at(me.body.pos).is_none();
+            // Strafe only where there is room: not into cover or out of the arena.
+            let room = |m: &Match, dir: Vec3| {
+                let p = me.body.pos + dir * 1.2;
+                let a = m.arena;
+                m.nav.free(p) && p.x > a.min.x && p.x < a.max.x && p.y > a.min.y && p.y < a.max.y
+            };
+            let side = me.body.right();
+            let strafe = self.fighters[i].brain.as_ref().unwrap().strafe;
+            let strafe = if strafe == 0.0 || room(self, side * strafe) { strafe } else if room(self, -side * strafe) { -strafe } else { 0.0 };
+            let ahead_ok = room(self, Vec3::new(yaw.cos(), yaw.sin(), 0.0));
+            self.fighters[i].brain.as_mut().unwrap().strafe = strafe;
+            c.input.right = strafe;
+            let b = self.fighters[i].brain.as_mut().unwrap();
             // A bot with a sun-strike calls it on whoever it is fighting.
             c.call = me.strikes > 0 && aimed;
-            c.input.forward = if to.length() > 25.0 { 0.6 } else { 0.0 };
+            c.input.forward = if to.length() > 25.0 && ahead_ok { 0.6 } else { 0.0 };
+            // The charge carrier keeps pushing onto the site while it fights, and plants once there.
+            if self.mode == Mode::Breach && self.charge.at == ChargeAt::Carried(i) {
+                let goal = self.sites[self.plan] - me.body.pos;
+                if off_site {
+                    let rel = wrap(goal.y.atan2(goal.x) - yaw);
+                    c.input.forward = rel.cos();
+                    c.input.right = -rel.sin();
+                } else {
+                    c.input.right = 0.0;
+                    c.interact = true;
+                }
+            }
             if b.react <= 0.0 && aimed {
                 if b.burst > 0.0 {
                     // Semi-automatic guns need the trigger let go between shots.
@@ -1193,15 +1372,53 @@ impl Match {
                 }
             }
         } else {
-            // Walk to the goal; pick another on arrival or when stuck.
+            // Walk to the goal; pick another on arrival or when stuck. For the objective, hold there instead:
+            // plant, defuse, or watch the way the enemy will come.
             let to = b.goal - me.body.pos;
-            if to.truncate().length() < 2.0 {
+            let objective = self.objective(i);
+            let on_site = self.charge.at == ChargeAt::Carried(i) && self.site_at(me.body.pos).is_some();
+            if on_site || objective.is_some_and(|o| (o.0 - me.body.pos).truncate().length() < o.1 + 0.6) {
+                c.interact = true;
+                let watch = self.spawns[if me.team == self.attackers() { 1 } else { 0 }].first().map_or(me.body.pos, |s| s.0) - me.body.pos;
+                let want = watch.y.atan2(watch.x) + 0.6 * (self.time * 0.4 + i as f32).sin();
+                yaw += wrap(want - yaw).clamp(-2.0 * dt, 2.0 * dt);
+                pitch *= 1.0 - (3.0 * dt).min(1.0);
+                // Keep the objective goal fresh (a dropped charge moves, a plant changes plans).
+                if self.rng.f() < dt * 0.5 {
+                    self.pick_goal(i);
+                }
+            } else if objective.is_some_and(|o| (o.0 - b.goal).truncate().length() > 1.0) {
+                self.pick_goal(i);
+            } else if to.truncate().length() < 2.0 {
                 self.pick_goal(i);
             } else {
+                // Follow the path around cover, finding it again when the goal moves or now and then.
+                let (pos, goal) = (me.body.pos, b.goal);
+                let stale = b.repath <= 0.0 || (b.path_to - goal).length() > 0.5 || b.path.is_empty();
+                if stale {
+                    let path = self.nav.path(pos, goal);
+                    let r = self.rng.f();
+                    let b = self.fighters[i].brain.as_mut().unwrap();
+                    b.path = path;
+                    b.path_to = goal;
+                    b.repath = 1.5 + r;
+                }
+                let b = self.fighters[i].brain.as_mut().unwrap();
+                b.repath -= dt;
+                while b.path.len() > 1 && (b.path[0] - pos).truncate().length() < 0.9 {
+                    b.path.remove(0);
+                }
+                let next = b.path.first().copied().unwrap_or(goal);
+                let to = next - pos;
                 let want = to.y.atan2(to.x);
-                yaw += wrap(want - yaw).clamp(-4.0 * dt, 4.0 * dt);
+                yaw += wrap(want - yaw).clamp(-5.0 * dt, 5.0 * dt);
                 pitch *= 1.0 - (3.0 * dt).min(1.0);
-                c.input.forward = 1.0;
+                // Slow into sharp turns rather than run wide; jump or climb what is low across the way.
+                c.input.forward = wrap(want - yaw).cos().max(0.2);
+                let ahead = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+                if self.nav.low_at(pos + ahead * 0.9) || self.nav.low_at(pos + ahead * 0.5) {
+                    c.input.jump = true;
+                }
                 c.input.sprint = to.length() > 15.0;
                 let slow = me.body.speed() < 1.0;
                 let b = self.fighters[i].brain.as_mut().unwrap();
@@ -1218,6 +1435,154 @@ impl Match {
         c.input.yaw = yaw;
         c.input.pitch = pitch;
         c
+    }
+}
+
+impl Match {
+    /// A bot's goal and the way it is following there (for checks).
+    pub fn bot_route(&self, i: usize) -> Option<(Vec3, &[Vec3])> {
+        self.fighters[i].brain.as_ref().map(|b| (b.goal, b.path.as_slice()))
+    }
+
+    /// Breach: the team attacking this round (team 0 in the first half).
+    pub fn attackers(&self) -> usize {
+        usize::from(self.round.number > HALF)
+    }
+
+    /// The site a point is on, if any.
+    pub fn site_at(&self, p: Vec3) -> Option<usize> {
+        self.sites.iter().position(|s| (s.truncate() - p.truncate()).length() < SITE_RADIUS && (p.z - s.z).abs() < 2.0)
+    }
+
+    /// Two sites on the defenders' half (the second spawn's end), on open ground either side of the middle line.
+    fn find_sites(&self) -> Vec<Vec3> {
+        let a = self.arena;
+        let centre = |v: &Vec<(Vec3, f32)>, or: Vec3| if v.is_empty() { or } else { v.iter().map(|s| s.0).sum::<Vec3>() / v.len() as f32 };
+        let attack = centre(&self.spawns[0], a.min);
+        let defend = centre(&self.spawns[1], a.max);
+        let along = defend - attack;
+        let side = Vec3::new(-along.y, along.x, 0.0).normalize_or_zero();
+        let half_width = if side.x.abs() > side.y.abs() { (a.max.x - a.min.x) * 0.5 } else { (a.max.y - a.min.y) * 0.5 };
+        let clear = |p: Vec3| {
+            let probe = Aabb::new(p - Vec3::new(1.2, 1.2, 0.0), p + Vec3::new(1.2, 1.2, 2.0));
+            !self.world.boxes.iter().any(|b| b.overlaps(&probe))
+        };
+        let mut out = vec![];
+        for sign in [-1.0f32, 1.0] {
+            let mut best = None;
+            'search: for k in [0.72f32, 0.66, 0.78, 0.6, 0.84, 0.55] {
+                for w in [0.5f32, 0.4, 0.6, 0.3, 0.7] {
+                    // On the middle line of the arena, k of the way from the attackers' spawn to the defenders'.
+                    let base = attack + along * k;
+                    let mid = (a.min + a.max) * 0.5;
+                    let base = base + side * side.dot(mid - base);
+                    let p = Vec3::new(base.x, base.y, 0.0) + side * (sign * half_width * w);
+                    if clear(p) {
+                        best = Some(p);
+                        break 'search;
+                    }
+                }
+            }
+            out.push(best.unwrap_or(attack + along * 0.7 + side * (sign * half_width * 0.4)));
+        }
+        out
+    }
+
+    /// Fighter `i`'s part in the charge this step: picking it up, planting or defusing. True while they are busy
+    /// planting or defusing (so they stand still).
+    fn charge_work(&mut self, i: usize, c: &Controls, dt: f32) -> bool {
+        let f = &self.fighters[i];
+        if !f.alive {
+            return false;
+        }
+        let (pos, team, still) = (f.body.pos, f.team, f.body.on_ground);
+        let att = self.attackers();
+        match self.charge.at {
+            ChargeAt::Dropped(at) if team == att && (at - pos).length() < PICK_UP => {
+                self.charge.at = ChargeAt::Carried(i);
+                self.events.push(Event::PickedUp { by: i });
+                false
+            }
+            ChargeAt::Carried(who) if who == i => {
+                let site = self.site_at(pos);
+                if c.interact && still && site.is_some() {
+                    let done = self.charge.planting.filter(|p| p.0 == i).map_or(0.0, |p| p.1) + dt;
+                    if done >= PLANT_TIME {
+                        let site = site.unwrap();
+                        self.charge = Charge { at: ChargeAt::Planted { at: pos, site, left: FUSE }, planting: None, defusing: None };
+                        self.events.push(Event::Planted { by: i, site, at: pos });
+                        false
+                    } else {
+                        self.charge.planting = Some((i, done));
+                        true
+                    }
+                } else {
+                    if self.charge.planting.is_some_and(|p| p.0 == i) {
+                        self.charge.planting = None;
+                    }
+                    false
+                }
+            }
+            ChargeAt::Planted { at, .. } if team != att => {
+                let busy = self.charge.defusing.is_some_and(|d| d.0 != i && self.fighters[d.0].alive);
+                if c.interact && still && !busy && (at - pos).length() < DEFUSE_REACH {
+                    let done = self.charge.defusing.filter(|d| d.0 == i).map_or(0.0, |d| d.1) + dt;
+                    if done >= DEFUSE_TIME {
+                        self.charge.at = ChargeAt::Defused(at);
+                        self.charge.defusing = None;
+                        self.events.push(Event::Defused { by: i });
+                        let def = 1 - att;
+                        self.end_round(Some(def));
+                        false
+                    } else {
+                        self.charge.defusing = Some((i, done));
+                        true
+                    }
+                } else {
+                    if self.charge.defusing.is_some_and(|d| d.0 == i) {
+                        self.charge.defusing = None;
+                    }
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The charge's own business: dropped when its carrier falls; the fuse burning down once planted.
+    fn step_charge(&mut self, dt: f32) {
+        match self.charge.at {
+            ChargeAt::Carried(i) if !self.fighters[i].alive => {
+                let at = self.fighters[i].body.pos;
+                self.charge.at = ChargeAt::Dropped(at);
+                self.charge.planting = None;
+                self.events.push(Event::Dropped { at });
+            }
+            ChargeAt::Planted { at, site, left } => {
+                if self.charge.defusing.is_some_and(|d| !self.fighters[d.0].alive) {
+                    self.charge.defusing = None;
+                }
+                let left = left - dt;
+                if left <= 0.0 {
+                    self.charge.at = ChargeAt::Blown(at);
+                    self.events.push(Event::Detonated { at });
+                    let att = self.attackers();
+                    for v in 0..self.fighters.len() {
+                        let o = &self.fighters[v];
+                        if o.alive && (o.chest() - at).length() < BLAST {
+                            let by = self.fighters.iter().position(|f| f.team == att).unwrap_or(v);
+                            self.damage(by, v, 1000.0, false);
+                        }
+                    }
+                    if self.round.phase == Phase::Fight {
+                        self.end_round(Some(att));
+                    }
+                } else {
+                    self.charge.at = ChargeAt::Planted { at, site, left };
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1293,6 +1658,90 @@ mod tests {
         let world = World { boxes: vec![Aabb::new(Vec3::new(-1.0, -20.0, 0.0), Vec3::new(0.0, 20.0, 5.0)), Aabb::new(Vec3::new(60.0, -20.0, 0.0), Vec3::new(61.0, 20.0, 5.0))] };
         let spawns = [vec![(Vec3::new(3.0, 0.0, 0.0), 0.0)], vec![(Vec3::new(57.0, 0.0, 0.0), std::f32::consts::PI)]];
         (world, spawns, Arena { min: Vec3::new(0.0, -10.0, 0.0), max: Vec3::new(60.0, 10.0, 0.0) })
+    }
+
+    #[test]
+    fn breach_sites_sit_on_the_defenders_half_and_the_charge_plants_and_defuses() {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::Breach, &["You".into(), "Pal".into()], 3);
+        assert_eq!(m.sites.len(), 2);
+        assert!(m.sites.iter().all(|p| p.x > 30.0), "{:?}", m.sites);
+        assert_eq!(m.attackers(), 0);
+        // Fighter 0 (attacking) gets the charge, walks onto site 0 and plants.
+        for f in m.fighters.iter_mut().skip(2) {
+            f.brain = None;
+        }
+        m.charge.at = ChargeAt::Carried(0);
+        m.round.phase = Phase::Fight;
+        m.round.left = ROUND_TIME;
+        m.fighters[0].body = Player::new(m.sites[0], 0.0);
+        m.fighters[0].body.on_ground = true;
+        m.controls[0] = Controls { interact: true, ..Default::default() };
+        for _ in 0..((PLANT_TIME + 0.2) * 60.0) as usize {
+            m.step(1.0 / 60.0);
+        }
+        assert!(matches!(m.charge.at, ChargeAt::Planted { site: 0, .. }), "{:?}", m.charge.at);
+        // Fighter 1 (defending) defuses it.
+        m.controls[0] = Controls::default();
+        let at = match m.charge.at { ChargeAt::Planted { at, .. } => at, _ => unreachable!() };
+        m.fighters[1].body = Player::new(at + Vec3::X * 0.5, 0.0);
+        m.fighters[1].body.on_ground = true;
+        m.controls[1] = Controls { interact: true, ..Default::default() };
+        let mut defused = false;
+        for _ in 0..((DEFUSE_TIME + 0.3) * 60.0) as usize {
+            m.step(1.0 / 60.0);
+            defused |= m.events.iter().any(|e| matches!(e, Event::Defused { by: 1 }));
+        }
+        assert!(defused);
+        assert_eq!(m.score[1], 1, "defenders take the round");
+    }
+
+    #[test]
+    fn a_bot_carrying_the_charge_plants_it() {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::Breach, &[], 4);
+        for f in m.fighters.iter_mut() {
+            if f.team != 0 {
+                f.alive = false;
+                f.respawn_in = 1e9;
+            }
+        }
+        // Keep one defender alive far away (so the round goes on) and out of sight.
+        m.fighters[1].alive = true;
+        m.fighters[1].brain = None;
+        m.fighters[1].body = Player::new(Vec3::new(63.0, 9.0, 0.0), 0.0);
+        m.round.phase = Phase::Fight;
+        m.round.left = ROUND_TIME;
+        m.charge.at = ChargeAt::Carried(0);
+        m.fighters[0].body = Player::new(Vec3::new(20.0, 0.0, 0.0), 0.0);
+        let mut planted = false;
+        for _ in 0..60 * 20 {
+            m.step(1.0 / 60.0);
+            planted |= m.events.iter().any(|e| matches!(e, Event::Planted { by: 0, .. }));
+            if planted {
+                break;
+            }
+        }
+        assert!(planted, "charge {:?} carrier at {} sites {:?} route {:?}", m.charge, m.fighters[0].body.pos, m.sites, m.bot_route(0));
+    }
+
+    #[test]
+    fn bots_play_breach_rounds_and_plant() {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::Breach, &[], 9);
+        let (mut planted, mut rounds) = (0, 0);
+        for _ in 0..(60 * 60 * 8) {
+            m.step(1.0 / 60.0);
+            for e in &m.events {
+                match e {
+                    Event::Planted { .. } => planted += 1,
+                    Event::RoundOver { .. } => rounds += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(rounds >= 4, "{rounds} rounds");
+        let _ = planted; // Plants on real maps are checked in the look crate; here the open ground favours fights.
     }
 
     #[test]

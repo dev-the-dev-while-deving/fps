@@ -8,7 +8,7 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(unused))]
 
-use afterglow_game::combat::{is_pistol, recoil, Controls, Event, Match, Mode, Phase, PRICES, WEAPONS};
+use afterglow_game::combat::{is_pistol, recoil, ChargeAt, Controls, Event, Match, Mode, Phase, PRICES, WEAPONS};
 use afterglow_game::net::Snapshot;
 use afterglow_game::Input;
 use afterglow_look::physics::{Physics, CHEST, HEAD};
@@ -102,6 +102,9 @@ pub struct Game {
     call: bool,
     /// Announcements since the page last read them (see [`Game::take_banners`]).
     banners: Vec<String>,
+    /// Breach: the plant/defuse key is held; and when the planted charge last beeped.
+    interact: bool,
+    beep: f32,
     effects: Vec<Effect>,
     /// Seconds since our last shot landed, since we last killed, and since we were hurt.
     since_hit: f32,
@@ -311,6 +314,53 @@ impl Game {
     /// This frame's controls: movement keys as -1..1 axes, the buttons held, how far the mouse turned the view
     /// since the last frame (radians, right and up positive), and the gun slot asked for (1 to 5, 0 for none).
     #[allow(clippy::too_many_arguments)]
+    /// Breach: the plant / defuse key (held).
+    pub fn set_interact(&mut self, on: bool) {
+        self.interact = on;
+    }
+
+    /// Breach, for the HUD: [is Breach, we attack, charge state (0 none, 1 carried, 2 dropped, 3 planted, 4 defused,
+    /// 5 blown), charge x, y, z, fuse left, our plant/defuse progress 0..1, 1 planting / 2 defusing, we carry it,
+    /// the site we stand on (-1 none), we can defuse here, site A x, y, site B x, y, round seconds left, the site
+    /// it is planted on (-1)].
+    pub fn breach(&self) -> Vec<f32> {
+        use afterglow_game::combat::{DEFUSE_TIME, PLANT_TIME};
+        let g = &self.game;
+        if g.mode != Mode::Breach {
+            return vec![0.0];
+        }
+        let me = &g.fighters[self.me];
+        let attacking = me.team == g.attackers();
+        let (state, at, left, site) = match g.charge.at {
+            ChargeAt::None => (0.0, Vec3::ZERO, 0.0, -1.0),
+            ChargeAt::Carried(i) => (1.0, g.fighters[i].body.pos, 0.0, -1.0),
+            ChargeAt::Dropped(at) => (2.0, at, 0.0, -1.0),
+            ChargeAt::Planted { at, left, site } => (3.0, at, left, site as f32),
+            ChargeAt::Defused(at) => (4.0, at, 0.0, -1.0),
+            ChargeAt::Blown(at) => (5.0, at, 0.0, -1.0),
+        };
+        let (progress, kind) = match (g.charge.planting, g.charge.defusing) {
+            (Some((i, t)), _) if i == self.me => (t / PLANT_TIME, 1.0),
+            (_, Some((i, t))) if i == self.me => (t / DEFUSE_TIME, 2.0),
+            _ => (0.0, 0.0),
+        };
+        let carrying = g.charge.at == ChargeAt::Carried(self.me);
+        let on = g.site_at(me.body.pos).map_or(-1.0, |s| s as f32);
+        let can_defuse = !attacking && state == 3.0 && me.alive && (at - me.body.pos).length() < 1.6;
+        let s = |k: usize| g.sites.get(k).copied().unwrap_or(Vec3::ZERO);
+        vec![
+            1.0, attacking as u8 as f32, state, at.x, at.y, at.z, left, progress, kind, carrying as u8 as f32, on, can_defuse as u8 as f32,
+            s(0).x, s(0).y, s(1).x, s(1).y, g.round.left, site,
+        ]
+    }
+
+    /// The camera, for placing markers on the screen: [x, y, z, yaw, pitch, vertical field of view in degrees].
+    pub fn camera(&self) -> Vec<f32> {
+        let v = self.view();
+        let fov = self.style.fov_deg * if v.fov > 0.0 { v.fov } else { 1.0 } / v.zoom.max(1.0);
+        vec![v.eye.x, v.eye.y, v.eye.z, v.yaw, v.pitch, fov]
+    }
+
     /// Lean: -1 left, 1 right, 0 upright (Q and E).
     pub fn set_lean(&mut self, lean: f32) {
         self.input.lean = lean.clamp(-1.0, 1.0);
@@ -490,6 +540,7 @@ impl Game {
                 Mode::Team => 0.0,
                 Mode::FreeForAll => 1.0,
                 Mode::Rounds => 2.0,
+                Mode::Breach => 3.0,
             },
             (me.switching / afterglow_game::combat::SWITCH_TIME).clamp(0.0, 1.0),
             me.credits as f32,
@@ -512,7 +563,7 @@ impl Game {
     pub fn winner_name(&self) -> String {
         match (self.game.winner, self.game.mode) {
             (None, _) => String::new(),
-            (Some(t), Mode::Team | Mode::Rounds) => if t == self.game.fighters[self.me].team { "Your team".into() } else { "The other team".into() },
+            (Some(t), Mode::Team | Mode::Rounds | Mode::Breach) => if t == self.game.fighters[self.me].team { "Your team".into() } else { "The other team".into() },
             (Some(i), Mode::FreeForAll) => self.game.fighters.get(i).map(|f| f.name.clone()).unwrap_or_default(),
         }
     }
@@ -596,6 +647,8 @@ impl Game {
             buy: 0,
             call: false,
             banners: vec![],
+            interact: false,
+            beep: 0.0,
             effects: vec![],
             since_hit: 10.0,
             since_kill: 10.0,
@@ -619,7 +672,7 @@ impl Game {
     }
 
     fn controls(&self) -> Controls {
-        Controls { input: self.input, fire: self.fire, reload: self.reload, aim: self.aim, switch: self.switch, buy: self.buy, call: self.call }
+        Controls { input: self.input, fire: self.fire, reload: self.reload, aim: self.aim, switch: self.switch, buy: self.buy, call: self.call, interact: self.interact }
     }
 
     /// Whether we are aiming down the sights: as the match has it on a host, at once on a guest (rather than
@@ -632,7 +685,7 @@ impl Game {
     /// Which side fighter `i` is on as we see it: 0 us (or our team), 1 the others.
     fn side(&self, i: usize) -> usize {
         match self.game.mode {
-            Mode::Team | Mode::Rounds => (self.game.fighters[i].team != self.game.fighters[self.me].team) as usize,
+            Mode::Team | Mode::Rounds | Mode::Breach => (self.game.fighters[i].team != self.game.fighters[self.me].team) as usize,
             Mode::FreeForAll => (i != self.me) as usize,
         }
     }
@@ -760,6 +813,14 @@ impl Game {
     fn feel_step(&mut self, dt: f32) {
         if dt <= 0.0 {
             return;
+        }
+        // A planted charge beeps, faster as the fuse runs down.
+        if let ChargeAt::Planted { at, left, .. } = self.game.charge.at {
+            self.beep -= dt;
+            if self.beep <= 0.0 {
+                self.beep = 0.12 + 0.9 * (left / afterglow_game::combat::FUSE).clamp(0.0, 1.0);
+                self.sound(format!("beep|{:.2}|{:.2}|{:.2}|{:.2}", at.x, at.y, at.z, left));
+            }
         }
         let me = self.me;
         let f = &self.game.fighters[me];
@@ -1095,6 +1156,34 @@ impl Game {
                     }
                 }
                 Event::Bought { by, weapon } if by == me => self.banners.push(format!("bought|{}", WEAPONS[weapon].name)),
+                Event::PickedUp { by } => {
+                    if by == me {
+                        self.banners.push("charge|You have the charge".into());
+                    }
+                    self.sound("pickup".into());
+                }
+                Event::Dropped { .. } => {
+                    if self.game.fighters[me].team == self.game.attackers() {
+                        self.banners.push("charge|The charge is down".into());
+                    }
+                }
+                Event::Planted { by, site, at } => {
+                    self.banners.push(format!("planted|{}|{}", if site == 0 { "A" } else { "B" }, self.side(by)));
+                    self.sound(format!("plant|{:.2}|{:.2}|{:.2}", at.x, at.y, at.z));
+                    self.beep = 0.0;
+                }
+                Event::Defused { by } => {
+                    self.banners.push(format!("defused|{}", self.side(by)));
+                    self.sound("defused".into());
+                }
+                Event::Detonated { at } => {
+                    self.effects.push(Effect::Blast { at, age: 0.0 });
+                    self.effects.push(Effect::Blast { at: at + Vec3::Z * 2.0, age: 0.05 });
+                    self.phys.blast(at, 14.0);
+                    let d = self.game.fighters[me].body.pos.distance(at);
+                    self.feel.shake = (self.feel.shake + (1.4 - d / 50.0).clamp(0.0, 1.0)).min(1.0);
+                    self.sound(format!("blast|{:.2}|{:.2}|{:.2}", at.x, at.y, at.z));
+                }
                 _ => {}
             }
         }
@@ -1207,6 +1296,13 @@ impl Game {
             ragdolls,
             loose: self.phys.boxes(),
             optic: OPTICS[me.weapon.min(7)],
+            sites: if self.game.mode == Mode::Breach { self.game.sites.clone() } else { vec![] },
+            site_radius: afterglow_game::combat::SITE_RADIUS,
+            charge: match self.game.charge.at {
+                ChargeAt::Dropped(at) => Some((at, false, 0.0)),
+                ChargeAt::Planted { at, left, .. } => Some((at, true, left)),
+                _ => None,
+            },
         }
     }
 }

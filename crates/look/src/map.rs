@@ -224,8 +224,13 @@ mod tests {
             for mode in [Mode::Team, Mode::FreeForAll] {
                 let mut g = Match::new(m.world.clone(), m.spawns.clone(), m.arena, mode, &[], 7);
                 let mut kills = 0;
-                for _ in 0..60 * 60 {
+                for t in 0..60 * 60 {
                     g.step(1.0 / 60.0);
+                    for (k, f) in g.fighters.iter().enumerate() {
+                        if f.body.pos.x > m.arena.max.x + 3.0 && t % 60 == 0 {
+                            eprintln!("t {t} {id} {} out at {} vel {} route {:?} alive {}", f.name, f.body.pos, f.body.vel, g.bot_route(k), f.alive);
+                        }
+                    }
                     kills += g.events.iter().filter(|e| matches!(e, afterglow_game::combat::Event::Kill { .. })).count();
                 }
                 assert!(kills >= 3, "{id} {mode:?}: only {kills} kills in a minute");
@@ -235,5 +240,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Breach on every map: rounds end, and bots get the charge planted now and then.
+    #[test]
+    fn bots_play_breach_on_every_map() {
+        use afterglow_game::combat::Event;
+        let mut total = 0;
+        for (id, _) in MAPS {
+            let m = build(id, MeshId(0));
+            let mut g = Match::new(m.world.clone(), m.spawns.clone(), m.arena, Mode::Breach, &[], 5);
+            let (mut planted, mut rounds, mut defused, mut blown) = (0, 0, 0, 0);
+            let mut closest = f32::MAX;
+            for _ in 0..60 * 60 * 10 {
+                g.step(1.0 / 60.0);
+                if let afterglow_game::combat::ChargeAt::Carried(c) = g.charge.at {
+                    let d = g.sites.iter().map(|s| (*s - g.fighters[c].body.pos).truncate().length()).fold(f32::MAX, f32::min);
+                    closest = closest.min(d);
+                }
+                for e in &g.events {
+                    match e {
+                        Event::Planted { .. } => planted += 1,
+                        Event::RoundOver { .. } => rounds += 1,
+                        Event::Defused { .. } => defused += 1,
+                        Event::Detonated { .. } => blown += 1,
+                        _ => {}
+                    }
+                }
+            }
+            eprintln!("{id}: sites {:?}, {rounds} rounds, {planted} planted, {defused} defused, {blown} blown, score {:?}, carrier came within {closest:.1} m", g.sites, g.score);
+            assert!(rounds >= 5, "{id}: {rounds} rounds");
+            total += planted;
+        }
+        assert!(total >= 3, "only {total} plants across the maps");
     }
 }

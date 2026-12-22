@@ -125,6 +125,7 @@ function showTab(tab: Tab, none = false) {
 }
 
 const MODES: Record<string, [string, string]> = {
+  breach: ["Breach", "5v5 · plant or defuse · 2 sites"],
   rounds: ["Rounds", "5v5 · one life · buy guns"],
   tdm: ["Team deathmatch", "5v5 · respawns · to 30"],
   ffa: ["Free-for-all", "Up to 8 · to 20 kills"],
@@ -452,7 +453,82 @@ function takeBanners(game: Game) {
       notice.style.color = c === "0" ? "var(--cyan)" : "var(--magenta)";
       setTimeout(() => (notice.style.color = ""), 3500);
     } else if (kind === "bought") say(`Bought ${a}`, 1200);
+    else if (kind === "charge") say(a.toUpperCase(), 1800);
+    else if (kind === "planted") {
+      say(`CHARGE PLANTED ON ${a}\n${b === "0" ? "Defend it until it blows" : "Find it and hold F to defuse"}`, 3000);
+      audio.sting(b === "0" ? "fight" : "lost");
+    } else if (kind === "defused") say(a === "0" ? "CHARGE DEFUSED" : "THEY DEFUSED THE CHARGE", 2500);
   }
+}
+
+/** Where a point in the world lands on the screen (pixels), or null when it is behind the camera. */
+function project(cam: number[], x: number, y: number, z: number, w: number, h: number): [number, number] | null {
+  const [ex, ey, ez, yaw, pitch, fov] = cam;
+  const [dx, dy, dz] = [x - ex, y - ey, z - ez];
+  const [cy, sy, cp, sp] = [Math.cos(yaw), Math.sin(yaw), Math.cos(pitch), Math.sin(pitch)];
+  // Camera axes: forward, right, up.
+  const f = [cy * cp, sy * cp, sp];
+  const r = [sy, -cy, 0];
+  const u = [-cy * sp, -sy * sp, cp];
+  const zf = dx * f[0] + dy * f[1] + dz * f[2];
+  if (zf < 0.1) return null;
+  const xr = dx * r[0] + dy * r[1];
+  const yu = dx * u[0] + dy * u[1] + dz * u[2];
+  const k = h / 2 / Math.tan((fov * Math.PI) / 360);
+  return [w / 2 + (xr / zf) * k, h / 2 - (yu / zf) * k];
+}
+
+/** Breach: who we are this round, the charge, the plant/defuse bar, prompts and the site and charge markers. */
+function drawBreach(game: Game) {
+  const b = Array.from(game.breach());
+  const on = b[0] === 1;
+  $("#objective").hidden = !on;
+  const marks = document.querySelectorAll<HTMLElement>(".mark");
+  if (!on) {
+    marks.forEach((m) => (m.hidden = true));
+    $("#progress").hidden = $("#prompt").hidden = true;
+    return;
+  }
+  const [, attacking, state, cx, cy, cz, left, progress, kind, carrying, onSite, canDefuse, ax, ay, bx, by, , site] = b;
+  $("#objective .side").textContent = attacking ? "ATTACK" : "DEFEND";
+  $("#objective").classList.toggle("attack", attacking === 1);
+  const siteName = site === 0 ? "A" : "B";
+  $("#objective .state").textContent =
+    state === 3 ? `Charge on ${siteName} · ${left.toFixed(left < 10 ? 1 : 0)}s` : state === 2 ? "Charge dropped" : state === 1 ? (carrying ? "You carry the charge" : attacking ? "Escort the charge" : "Hold the sites") : "";
+  $("#objective").classList.toggle("planted", state === 3);
+  $("#progress").hidden = kind === 0;
+  if (kind !== 0) {
+    $("#progress .what").textContent = kind === 1 ? "PLANTING" : "DEFUSING";
+    $("#progress .fill").style.width = `${Math.min(100, progress * 100)}%`;
+  }
+  const prompt = carrying && onSite >= 0 && kind === 0 ? "Hold F to plant" : canDefuse && kind === 0 ? "Hold F to defuse" : carrying ? "Take the charge to site A or B" : "";
+  $("#prompt").textContent = prompt;
+  $("#prompt").hidden = !prompt;
+  const cam = Array.from(game.camera());
+  const [w, h] = [innerWidth, innerHeight];
+  const place = (el: HTMLElement, x: number, y: number, z: number, text: string) => {
+    const p = project(cam, x, y, z, w, h);
+    el.hidden = !p;
+    if (!p) return;
+    // Keep markers on screen at the edges.
+    const px = Math.min(w - 30, Math.max(30, p[0]));
+    const py = Math.min(h - 40, Math.max(40, p[1]));
+    el.style.transform = `translate(${px}px, ${py}px)`;
+    const d = Math.hypot(x - cam[0], y - cam[1]);
+    (el.querySelector("small") as HTMLElement).textContent = text || `${Math.round(d)}m`;
+  };
+  marks.forEach((m) => {
+    if (m.classList.contains("site")) {
+      const k = Number(m.dataset.site);
+      const planted = state === 3 && site === k;
+      place(m, k === 0 ? ax : bx, k === 0 ? ay : by, 2.2, planted ? "PLANTED" : "");
+      m.classList.toggle("hot", planted);
+    } else {
+      const show = state === 2 || (state === 3 && (!attacking || true));
+      if (show) place(m, cx, cy, cz + 0.6, state === 3 ? `${left.toFixed(0)}s` : "DROPPED");
+      else m.hidden = true;
+    }
+  });
 }
 
 /** Draw the HUD from the game's numbers (see Game.hud in crates/web). */
@@ -462,7 +538,7 @@ function drawHud(game: Game) {
   const [weapon, zoom, mode] = [h[17], h[18], h[19]];
   const [credits, phase, phaseLeft, round, streak, drone, strikes] = [h[21], h[22], h[23], h[24], h[25], h[26], h[27]];
   const ffa = mode === 1;
-  const rounds = mode === 2;
+  const rounds = mode === 2 || mode === 3;
   const slots = Array.from(game.slots());
   slot = Math.max(0, slots.indexOf(weapon));
   takeBanners(game);
@@ -481,6 +557,7 @@ function drawHud(game: Game) {
   $("#streak .ready").textContent = [drone > 0 ? `Drone up ${Math.ceil(drone)}s` : "", strikes > 0 ? `Sun-strike ready (F)${strikes > 1 ? ` x${strikes}` : ""}` : ""].filter(Boolean).join(" · ");
   if (performance.now() > noticeUntil) notice.style.opacity = "0";
   drawRadar(game);
+  drawBreach(game);
   $("#score .us").textContent = String(us);
   $("#score .them").textContent = String(them);
   $("#score .to").textContent = `/ ${to}`;
@@ -723,7 +800,7 @@ async function start() {
     held.add(e.code);
     if (e.code === "KeyR") reloadPressed = true;
     if (e.code === "KeyB") buyOpen = !buyOpen;
-    if (e.code === "KeyF") callStrike = true;
+    if (e.code === "KeyF" && game.hud()[19] !== 3) callStrike = true;
     const digit = /^Digit([1-9])$/.exec(e.code);
     if (digit && !buyMenu.hidden) {
       const w = BUY_ORDER[Number(digit[1]) - 1];
@@ -798,6 +875,7 @@ async function start() {
       playing ? pendingSwitch : 0,
     );
     game.set_lean(playing ? axis(["KeyE"], ["KeyQ"]) : 0);
+    game.set_interact(playing && held.has("KeyF"));
     game.press(playing ? pendingBuy : 0, playing && callStrike);
     turnRight = turnUp = 0;
     reloadPressed = clicked = false;

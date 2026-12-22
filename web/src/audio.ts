@@ -280,6 +280,31 @@ export function play(lines: string) {
         hiss(out, t, 0.05, "bandpass", 2600, 2, 0.5, 0.05);
         break;
       }
+      case "beep": {
+        // The planted charge: a bright two-tone chirp from where it lies.
+        const [out] = place(at(1), 0.5, 0.4);
+        ping(out, t, 1750, 0.09, 0.35, "square");
+        ping(out, t + 0.05, 2330, 0.07, 0.2, "sine");
+        break;
+      }
+      case "plant": {
+        const [out] = place(at(1), 0.7, 0.5);
+        thump(out, t, 220, 90, 0.25, 0.6, "triangle");
+        for (let k = 0; k < 3; k++) ping(out, t + 0.12 + k * 0.1, 880 * (1 + k * 0.5), 0.12, 0.25, "square");
+        break;
+      }
+      case "defused": {
+        const [out] = place(null, 0.6, 0.3);
+        ping(out, t, 1400, 0.4, 0.3, "sine");
+        ping(out, t + 0.18, 700, 0.6, 0.3, "sine");
+        break;
+      }
+      case "pickup": {
+        const [out] = place(null, 0.35, 0.2);
+        ping(out, t, 660, 0.08, 0.25, "triangle");
+        ping(out, t + 0.07, 990, 0.1, 0.25, "triangle");
+        break;
+      }
       case "blast": {
         const [out] = place(at(1), 1.4, 1.2);
         thump(out, t, 80, 25, 1.4, 1);

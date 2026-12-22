@@ -1,7 +1,7 @@
 //! What the host sends the other players: the whole match, a few times a second, as JSON. The host's browser runs
 //! the match (`combat::Match`); everyone else draws these snapshots and predicts only their own movement.
 
-use crate::combat::{Event, Match, Mode, Phase, Strike};
+use crate::combat::{Charge, ChargeAt, Event, Match, Mode, Phase, Strike};
 use crate::Player;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,55 @@ pub enum EventSnap {
     StrikeCalled { by: u16, at: [f32; 3] },
     StrikeHit { by: u16, at: [f32; 3] },
     Bought { by: u16, weapon: u8 },
+    PickedUp { by: u16 },
+    Dropped { at: [f32; 3] },
+    Planted { by: u16, site: u8, at: [f32; 3] },
+    Defused { by: u16 },
+    Detonated { at: [f32; 3] },
+}
+
+/// Breach: the charge. `state` 0 none, 1 carried (by `who`), 2 dropped, 3 planted (on `site`, `left` seconds of
+/// fuse), 4 defused, 5 blown; `at` where it is when not carried. Planting and defusing: who and how far along.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ChargeSnap {
+    pub state: u8,
+    pub who: i32,
+    pub at: [f32; 3],
+    pub site: u8,
+    pub left: f32,
+    pub planting: Option<(u16, f32)>,
+    pub defusing: Option<(u16, f32)>,
+}
+
+impl ChargeSnap {
+    fn of(c: &Charge) -> Self {
+        let mut s = ChargeSnap { who: -1, planting: c.planting.map(|p| (p.0 as u16, p.1)), defusing: c.defusing.map(|d| (d.0 as u16, d.1)), ..Default::default() };
+        match c.at {
+            ChargeAt::None => {}
+            ChargeAt::Carried(i) => (s.state, s.who) = (1, i as i32),
+            ChargeAt::Dropped(at) => (s.state, s.at) = (2, v(at)),
+            ChargeAt::Planted { at, site, left } => (s.state, s.at, s.site, s.left) = (3, v(at), site as u8, left),
+            ChargeAt::Defused(at) => (s.state, s.at) = (4, v(at)),
+            ChargeAt::Blown(at) => (s.state, s.at) = (5, v(at)),
+        }
+        s
+    }
+
+    fn charge(&self) -> Charge {
+        let at = Vec3::from(self.at);
+        Charge {
+            at: match self.state {
+                1 if self.who >= 0 => ChargeAt::Carried(self.who as usize),
+                2 => ChargeAt::Dropped(at),
+                3 => ChargeAt::Planted { at, site: self.site as usize, left: self.left },
+                4 => ChargeAt::Defused(at),
+                5 => ChargeAt::Blown(at),
+                _ => ChargeAt::None,
+            },
+            planting: self.planting.map(|p| (p.0 as usize, p.1)),
+            defusing: self.defusing.map(|d| (d.0 as usize, d.1)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -74,6 +123,8 @@ pub struct Snapshot {
     /// Sun-strikes on their way down: who called each, where, and how long until it lands.
     #[serde(default)]
     pub strikes: Vec<(u16, [f32; 3], f32)>,
+    #[serde(default)]
+    pub charge: ChargeSnap,
 }
 
 fn v(a: Vec3) -> [f32; 3] {
@@ -136,6 +187,11 @@ impl Match {
                     Event::StrikeCalled { by, at } => Some(EventSnap::StrikeCalled { by: by as u16, at: v(at) }),
                     Event::StrikeHit { by, at } => Some(EventSnap::StrikeHit { by: by as u16, at: v(at) }),
                     Event::Bought { by, weapon } => Some(EventSnap::Bought { by: by as u16, weapon: weapon as u8 }),
+                    Event::PickedUp { by } => Some(EventSnap::PickedUp { by: by as u16 }),
+                    Event::Dropped { at } => Some(EventSnap::Dropped { at: v(at) }),
+                    Event::Planted { by, site, at } => Some(EventSnap::Planted { by: by as u16, site: site as u8, at: v(at) }),
+                    Event::Defused { by } => Some(EventSnap::Defused { by: by as u16 }),
+                    Event::Detonated { at } => Some(EventSnap::Detonated { at: v(at) }),
                     _ => None,
                 })
                 .collect(),
@@ -147,6 +203,7 @@ impl Match {
             phase_left: self.round.left,
             round: self.round.number,
             strikes: self.strikes.iter().map(|s| (s.by as u16, v(s.at), s.left)).collect(),
+            charge: ChargeSnap::of(&self.charge),
         }
     }
 
@@ -167,6 +224,7 @@ impl Match {
         self.round.left = s.phase_left;
         self.round.number = s.round;
         self.strikes = s.strikes.iter().map(|&(by, at, left)| Strike { by: by as usize, at: Vec3::from(at), left }).collect();
+        self.charge = s.charge.charge();
         while self.fighters.len() < s.fighters.len() {
             let n = self.fighters.len();
             self.fighters.push(self.fighters[n - 1].clone());
@@ -228,6 +286,11 @@ impl Match {
                 EventSnap::StrikeCalled { by, at } => Event::StrikeCalled { by: by as usize, at: Vec3::from(at) },
                 EventSnap::StrikeHit { by, at } => Event::StrikeHit { by: by as usize, at: Vec3::from(at) },
                 EventSnap::Bought { by, weapon } => Event::Bought { by: by as usize, weapon: weapon as usize },
+                EventSnap::PickedUp { by } => Event::PickedUp { by: by as usize },
+                EventSnap::Dropped { at } => Event::Dropped { at: Vec3::from(at) },
+                EventSnap::Planted { by, site, at } => Event::Planted { by: by as usize, site: site as usize, at: Vec3::from(at) },
+                EventSnap::Defused { by } => Event::Defused { by: by as usize },
+                EventSnap::Detonated { at } => Event::Detonated { at: Vec3::from(at) },
             })
             .collect()
     }

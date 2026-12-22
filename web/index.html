@@ -21,6 +21,12 @@
       <div id="score"><span class="us">0</span><span class="to">/ 30</span><span class="them">0</span><span class="label"></span></div>
       <div id="feed" aria-live="polite"></div>
       <div id="round" hidden><span class="phase"></span><span class="time"></span><span class="credits"></span></div>
+      <div id="objective" hidden><span class="side"></span><span class="state"></span></div>
+      <div id="progress" hidden><span class="what"></span><div class="bar"><div class="fill"></div></div></div>
+      <div id="prompt" hidden></div>
+      <div class="mark site" data-site="0" hidden><b>A</b><small></small></div>
+      <div class="mark site" data-site="1" hidden><b>B</b><small></small></div>
+      <div class="mark charge" hidden><b>&#9670;</b><small></small></div>
       <canvas id="radar" width="150" height="150" aria-label="Radar"></canvas>
       <div id="streak"><span class="count"></span><span class="ready"></span></div>
       <div id="notice" role="status"></div>
@@ -80,6 +86,7 @@
             <button id="mode-pick" class="pick"><small>MODE &rsaquo;</small><b></b><span></span></button>
             <button id="map-pick" class="pick"><small>MAP &rsaquo;</small><b></b><span></span></button>
             <select id="mode" hidden>
+              <option value="breach">Breach</option>
               <option value="rounds">Rounds</option>
               <option value="tdm">Team deathmatch</option>
               <option value="ffa">Free-for-all</option>
@@ -131,7 +138,7 @@
           <dt>Space</dt><dd>Jump; hold at a ledge to climb</dd><dt>C</dt><dd>Crouch; at a sprint, slide</dd>
           <dt>Q / E</dt><dd>Lean left / right</dd>
           <dt>1&ndash;5 / wheel</dt><dd>Guns</dd><dt>R</dt><dd>Reload</dd>
-          <dt>B</dt><dd>Buy menu (Rounds)</dd><dt>F</dt><dd>Call sun-strike</dd>
+          <dt>B</dt><dd>Buy menu (Breach, Rounds)</dd><dt>F (hold)</dt><dd>Breach: plant / defuse. Other modes: call sun-strike</dd>
           <dt>Tab</dt><dd>Scores</dd><dt>Esc</dt><dd>Menu</dd>
         </dl>
         <p class="hint">Streaks: 3 kills in one life put up a recon drone that shows every enemy on your radar; 5 earn a sun-strike. Rooms hold up to 8 players, bots fill the rest, and the host's browser runs the match.</p>
