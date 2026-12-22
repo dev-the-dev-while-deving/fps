@@ -696,13 +696,14 @@ impl Look {
             items.push(DrawItem { mesh, model: grip * fix, color: GUN_FINISH });
             if let Some((body, team)) = v.arms {
                 // The hands: the grip hand where a third-person figure's would be on this gun, the other on its
-                // front grip (or cupping the pistol hand). Hidden behind a full scope.
+                // front grip (or cupping the pistol hand). Aimed down the sights they drop out of view, so nothing pokes up
+                // beside the sight.
                 let rig = &self.characters[body % self.characters.len()][team.min(1)];
                 let hand = grip * HAND_TO_GUN.inverse();
                 let len = GUNS[wi].1;
                 let near = if len < 0.45 { off_hand(wi).0 } else { HAND_TO_GUN.transform_point3(Vec3::new(len * 0.13, 0.0, -0.035)) };
                 let off = hand.transform_point3(near);
-                if v.zoom < 2.5 || aim < 0.9 {
+                if aim < 0.5 {
                     rig.arm_items(eye, look, hand, off, &mut items);
                 }
             }
