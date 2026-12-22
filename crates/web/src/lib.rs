@@ -104,6 +104,8 @@ pub struct Game {
     banners: Vec<String>,
     /// Breach: the plant/defuse key is held; and when the planted charge last beeped.
     interact: bool,
+    ability: u8,
+    op: u8,
     beep: f32,
     effects: Vec<Effect>,
     /// Seconds since our last shot landed, since we last killed, and since we were hurt.
@@ -317,6 +319,34 @@ impl Game {
     /// Breach: the plant / defuse key (held).
     pub fn set_interact(&mut self, on: bool) {
         self.interact = on;
+    }
+
+    /// Breach: the ability key held now (1 Z, 2 V, 3 X; 0 none).
+    pub fn set_ability(&mut self, key: u8) {
+        self.ability = key;
+    }
+
+    /// Breach: the operative to play (an index into [`Game::operatives`]), taken in the next buy phase.
+    pub fn set_operative(&mut self, op: u8) {
+        self.op = op.saturating_add(1);
+    }
+
+    /// The operatives, one a line: "name|role|Z ability|its charges|V ability|its charges|ultimate".
+    pub fn operatives() -> String {
+        use afterglow_game::combat::{skill_name, ultimate_name, OPERATIVES};
+        OPERATIVES
+            .iter()
+            .map(|o| format!("{}|{}|{}|{}|{}|{}|{}", o.name, o.role, skill_name(o.z.0), o.z.1, skill_name(o.v.0), o.v.1, ultimate_name(o.x)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Breach, our kit for the HUD: [operative, Z charges, V charges, ultimate points, points needed, seconds
+    /// blinded].
+    pub fn kit(&self) -> Vec<f32> {
+        use afterglow_game::combat::ULT_COST;
+        let k = &self.game.fighters[self.me].kit;
+        vec![k.op as f32, k.charges[0] as f32, k.charges[1] as f32, k.ult as f32, ULT_COST as f32, k.blind]
     }
 
     /// Breach, for the HUD: [is Breach, we attack, charge state (0 none, 1 carried, 2 dropped, 3 planted, 4 defused,
@@ -648,6 +678,8 @@ impl Game {
             call: false,
             banners: vec![],
             interact: false,
+            ability: 0,
+            op: 0,
             beep: 0.0,
             effects: vec![],
             since_hit: 10.0,
@@ -672,7 +704,18 @@ impl Game {
     }
 
     fn controls(&self) -> Controls {
-        Controls { input: self.input, fire: self.fire, reload: self.reload, aim: self.aim, switch: self.switch, buy: self.buy, call: self.call, interact: self.interact }
+        Controls {
+            input: self.input,
+            fire: self.fire,
+            reload: self.reload,
+            aim: self.aim,
+            switch: self.switch,
+            buy: self.buy,
+            call: self.call,
+            interact: self.interact,
+            ability: self.ability,
+            op: self.op,
+        }
     }
 
     /// Whether we are aiming down the sights: as the match has it on a host, at once on a guest (rather than
@@ -688,6 +731,11 @@ impl Game {
             Mode::Team | Mode::Rounds | Mode::Breach => (self.game.fighters[i].team != self.game.fighters[self.me].team) as usize,
             Mode::FreeForAll => (i != self.me) as usize,
         }
+    }
+
+    /// Which side a team is on as we see it: 0 ours, 1 theirs.
+    fn side_of_team(&self, team: usize) -> usize {
+        (team != self.game.fighters[self.me].team) as usize
     }
 
     /// Run for `dt` seconds of real time: the whole match on a host, our own movement on a guest.
@@ -1176,6 +1224,19 @@ impl Game {
                     self.banners.push(format!("defused|{}", self.side(by)));
                     self.sound("defused".into());
                 }
+                Event::Ability { by, key } => {
+                    let at = self.game.fighters.get(by).map_or(Vec3::ZERO, |f| f.body.pos);
+                    self.sound(format!("ability|{}|{:.2}|{:.2}|{:.2}", key, at.x, at.y, at.z));
+                    if key == 3 && by < self.game.fighters.len() {
+                        let f = &self.game.fighters[by];
+                        let ult = f.kit.operative().x;
+                        self.banners.push(format!("ult|{}|{}|{}", f.name, afterglow_game::combat::ultimate_name(ult), self.side(by)));
+                    }
+                }
+                Event::Flare { at } => {
+                    self.effects.push(Effect::Flash { at, age: -0.25 });
+                    self.sound(format!("flare|{:.2}|{:.2}|{:.2}", at.x, at.y, at.z));
+                }
                 Event::Detonated { at } => {
                     self.effects.push(Effect::Blast { at, age: 0.0 });
                     self.effects.push(Effect::Blast { at: at + Vec3::Z * 2.0, age: 0.05 });
@@ -1303,6 +1364,10 @@ impl Game {
                 ChargeAt::Planted { at, left, .. } => Some((at, true, left)),
                 _ => None,
             },
+            clouds: self.game.clouds.iter().map(|c| (c.at, c.left)).collect(),
+            walls: self.game.barriers.iter().map(|b| (b.aabb(), self.side_of_team(b.team), b.left)).collect(),
+            darts: self.game.darts.iter().map(|d| (d.at, self.side_of_team(d.team))).collect(),
+            throws: self.game.throws.iter().map(|t| t.pos).collect(),
         }
     }
 }

@@ -1,7 +1,7 @@
 //! What the host sends the other players: the whole match, a few times a second, as JSON. The host's browser runs
 //! the match (`combat::Match`); everyone else draws these snapshots and predicts only their own movement.
 
-use crate::combat::{Charge, ChargeAt, Event, Match, Mode, Phase, Strike};
+use crate::combat::{Barrier, Charge, ChargeAt, Cloud, Dart, Event, Match, Mode, Phase, Strike, Throw, SKILLS};
 use crate::Player;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,9 @@ pub struct FighterSnap {
     pub drone: f32,
     #[serde(default)]
     pub strikes: u32,
+    /// Breach: operative, Z and V charges, ultimate points, seconds blinded and seconds shown on radar.
+    #[serde(default)]
+    pub kit: (u8, [u8; 2], u8, f32, f32),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -58,6 +61,18 @@ pub enum EventSnap {
     Planted { by: u16, site: u8, at: [f32; 3] },
     Defused { by: u16 },
     Detonated { at: [f32; 3] },
+    Ability { by: u16, key: u8 },
+    Flare { at: [f32; 3] },
+}
+
+/// Breach kits in the world: things thrown (kind, where), smoke clouds (where, seconds left), light walls (where,
+/// along x, team, seconds left) and darts (where, team, seconds left).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct KitSnap {
+    pub throws: Vec<(u8, [f32; 3])>,
+    pub clouds: Vec<([f32; 3], f32)>,
+    pub walls: Vec<([f32; 3], bool, u16, f32)>,
+    pub darts: Vec<([f32; 3], u16, f32)>,
 }
 
 /// Breach: the charge. `state` 0 none, 1 carried (by `who`), 2 dropped, 3 planted (on `site`, `left` seconds of
@@ -125,6 +140,8 @@ pub struct Snapshot {
     pub strikes: Vec<(u16, [f32; 3], f32)>,
     #[serde(default)]
     pub charge: ChargeSnap,
+    #[serde(default)]
+    pub kit: KitSnap,
 }
 
 fn v(a: Vec3) -> [f32; 3] {
@@ -173,6 +190,7 @@ impl Match {
                         streak: f.streak,
                         drone: f.drone,
                         strikes: f.strikes,
+                        kit: (f.kit.op as u8, f.kit.charges, f.kit.ult, f.kit.blind, f.kit.shown),
                     }
                 })
                 .collect(),
@@ -192,6 +210,8 @@ impl Match {
                     Event::Planted { by, site, at } => Some(EventSnap::Planted { by: by as u16, site: site as u8, at: v(at) }),
                     Event::Defused { by } => Some(EventSnap::Defused { by: by as u16 }),
                     Event::Detonated { at } => Some(EventSnap::Detonated { at: v(at) }),
+                    Event::Ability { by, key } => Some(EventSnap::Ability { by: by as u16, key }),
+                    Event::Flare { at } => Some(EventSnap::Flare { at: v(at) }),
                     _ => None,
                 })
                 .collect(),
@@ -204,6 +224,12 @@ impl Match {
             round: self.round.number,
             strikes: self.strikes.iter().map(|s| (s.by as u16, v(s.at), s.left)).collect(),
             charge: ChargeSnap::of(&self.charge),
+            kit: KitSnap {
+                throws: self.throws.iter().map(|t| (SKILLS.iter().position(|&k| k == t.kind).unwrap_or(0) as u8, v(t.pos))).collect(),
+                clouds: self.clouds.iter().map(|c| (v(c.at), c.left)).collect(),
+                walls: self.barriers.iter().map(|b| (v(b.at), b.along_x, b.team as u16, b.left)).collect(),
+                darts: self.darts.iter().map(|d| (v(d.at), d.team as u16, d.left)).collect(),
+            },
         }
     }
 
@@ -225,6 +251,17 @@ impl Match {
         self.round.number = s.round;
         self.strikes = s.strikes.iter().map(|&(by, at, left)| Strike { by: by as usize, at: Vec3::from(at), left }).collect();
         self.charge = s.charge.charge();
+        let k = &s.kit;
+        self.throws = k.throws.iter().map(|&(kind, at)| Throw { kind: SKILLS[kind as usize % SKILLS.len()], by: 0, pos: Vec3::from(at), vel: Vec3::ZERO, age: 0.0 }).collect();
+        self.clouds = k.clouds.iter().map(|&(at, left)| Cloud { at: Vec3::from(at), left }).collect();
+        self.darts = k.darts.iter().map(|&(at, team, left)| Dart { at: Vec3::from(at), team: team as usize, left }).collect();
+        let walls: Vec<Barrier> = k.walls.iter().map(|&(at, along_x, team, left)| Barrier { at: Vec3::from(at), along_x, team: team as usize, left }).collect();
+        if walls.len() != self.barriers.len() || walls.iter().zip(&self.barriers).any(|(a, b)| a.at != b.at) {
+            self.barriers = walls;
+            self.rebuild_world();
+        } else {
+            self.barriers = walls;
+        }
         while self.fighters.len() < s.fighters.len() {
             let n = self.fighters.len();
             self.fighters.push(self.fighters[n - 1].clone());
@@ -246,6 +283,8 @@ impl Match {
             f.streak = n.streak;
             f.drone = n.drone;
             f.strikes = n.strikes;
+            let (op, charges, ult, blind, shown) = n.kit;
+            (f.kit.op, f.kit.charges, f.kit.ult, f.kit.blind, f.kit.shown) = (op as usize, charges, ult, blind, shown);
             f.weapon = n.weapon as usize;
             f.guns[f.weapon].ammo = n.ammo;
             f.guns[f.weapon].reloading = n.reloading;
@@ -291,6 +330,8 @@ impl Match {
                 EventSnap::Planted { by, site, at } => Event::Planted { by: by as usize, site: site as usize, at: Vec3::from(at) },
                 EventSnap::Defused { by } => Event::Defused { by: by as usize },
                 EventSnap::Detonated { at } => Event::Detonated { at: Vec3::from(at) },
+                EventSnap::Ability { by, key } => Event::Ability { by: by as usize, key },
+                EventSnap::Flare { at } => Event::Flare { at: Vec3::from(at) },
             })
             .collect()
     }

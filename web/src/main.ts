@@ -454,6 +454,7 @@ function takeBanners(game: Game) {
       setTimeout(() => (notice.style.color = ""), 3500);
     } else if (kind === "bought") say(`Bought ${a}`, 1200);
     else if (kind === "charge") say(a.toUpperCase(), 1800);
+    else if (kind === "ult") say(`${c === "0" ? "" : "ENEMY "}${b.toUpperCase()}\n${a}`, 2200);
     else if (kind === "planted") {
       say(`CHARGE PLANTED ON ${a}\n${b === "0" ? "Defend it until it blows" : "Find it and hold F to defuse"}`, 3000);
       audio.sting(b === "0" ? "fight" : "lost");
@@ -476,6 +477,46 @@ function project(cam: number[], x: number, y: number, z: number, w: number, h: n
   const yu = dx * u[0] + dy * u[1] + dz * u[2];
   const k = h / 2 / Math.tan((fov * Math.PI) / 360);
   return [w / 2 + (xr / zf) * k, h / 2 - (yu / zf) * k];
+}
+
+/** Breach operatives: "name|role|Z|charges|V|charges|ultimate" each. */
+let ops: string[][] = [];
+let myOp = Number(localStorage.getItem("afterglow-op") ?? "0") || 0;
+function chooseOp(game: Game, k: number) {
+  myOp = ((k % ops.length) + ops.length) % ops.length;
+  localStorage.setItem("afterglow-op", String(myOp));
+  game.set_operative(myOp);
+  drawOps(game);
+}
+function drawOps(game: Game) {
+  if (!ops.length) ops = Game.operatives().split("\n").map((l) => l.split("|"));
+  $("#ops").innerHTML = ops
+    .map(([name, role, z, zc, v, vc, x], i) =>
+      `<button class="card op${i === myOp ? " on" : ""}" data-op="${i}"><span class="tag">${esc(role.toUpperCase())}</span><b>${esc(name)}</b>` +
+      `<small><kbd>Z</kbd> ${esc(z)}${Number(zc) > 1 ? ` ×${zc}` : ""} · <kbd>V</kbd> ${esc(v)}${Number(vc) > 1 ? ` ×${vc}` : ""}</small>` +
+      `<small><kbd>X</kbd> ${esc(x)} (ultimate)</small></button>`,
+    )
+    .join("");
+  game.set_operative(myOp);
+}
+
+/** Breach: the ability bar, being blinded, and standing in smoke. */
+function drawKit(game: Game, breach: boolean) {
+  $("#kit").hidden = !breach;
+  const k = Array.from(game.kit());
+  const [op, z, v, ult, cost, blind] = k;
+  $("#blind").style.opacity = breach ? String(Math.min(1, blind / 1.2)) : "0";
+  if (!breach || !ops[op]) return;
+  const o = ops[op];
+  const pips = (n: number) => "●".repeat(n) || "○";
+  $("#kit .op").textContent = o[0];
+  $("#kit .z").innerHTML = `<kbd>Z</kbd>${esc(o[2])} <i>${pips(z)}</i>`;
+  $("#kit .v").innerHTML = `<kbd>V</kbd>${esc(o[4])} <i>${pips(v)}</i>`;
+  $("#kit .z").classList.toggle("spent", z === 0);
+  $("#kit .v").classList.toggle("spent", v === 0);
+  const ready = ult >= cost;
+  $("#kit .x").innerHTML = `<kbd>X</kbd>${esc(o[6])} <i>${ready ? "READY" : `${ult}/${cost}`}</i>`;
+  $("#kit .x").classList.toggle("ready", ready);
 }
 
 /** Breach: who we are this round, the charge, the plant/defuse bar, prompts and the site and charge markers. */
@@ -558,6 +599,7 @@ function drawHud(game: Game) {
   if (performance.now() > noticeUntil) notice.style.opacity = "0";
   drawRadar(game);
   drawBreach(game);
+  drawKit(game, mode === 3);
   $("#score .us").textContent = String(us);
   $("#score .them").textContent = String(them);
   $("#score .to").textContent = `/ ${to}`;
@@ -664,12 +706,12 @@ async function start() {
         `<small>${Number(price) ? `${price} credits in Rounds` : pistol === "1" ? "Free sidearm" : ""}</small></div>`;
     })
     .join("");
-  $("#ops").innerHTML = [
-    ["Vanguard", "Riot armour, visor lit in team colour."],
-    ["Warden", "Field soldier, light kit."],
-    ["Drift", "Vacuum suit with glowing seams."],
-    ["Cipher", "Sci-fi scout, lit trim."],
-  ].map(([n, d]) => `<div class="card"><b>${n}</b><small>${d}</small></div>`).join("");
+  drawOps(game);
+  $("#ops").addEventListener("click", (e) => {
+    const card = (e.target as HTMLElement).closest<HTMLElement>("[data-op]");
+    if (!card) return;
+    chooseOp(game, Number(card.dataset.op));
+  });
   document.querySelectorAll<HTMLButtonElement>(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab as Tab)));
   modePick.addEventListener("click", () => cycle(modeSelect));
   mapPick.addEventListener("click", () => cycle(mapSelect));
@@ -800,6 +842,11 @@ async function start() {
     held.add(e.code);
     if (e.code === "KeyR") reloadPressed = true;
     if (e.code === "KeyB") buyOpen = !buyOpen;
+    // Breach, while buying: O changes operative.
+    if (e.code === "KeyO" && game.hud()[19] === 3 && game.hud()[22] === 0) {
+      chooseOp(game, myOp + 1);
+      say(`OPERATIVE: ${ops[myOp][0].toUpperCase()}\n${ops[myOp][1]}`, 1500);
+    }
     if (e.code === "KeyF" && game.hud()[19] !== 3) callStrike = true;
     const digit = /^Digit([1-9])$/.exec(e.code);
     if (digit && !buyMenu.hidden) {
@@ -876,6 +923,7 @@ async function start() {
     );
     game.set_lean(playing ? axis(["KeyE"], ["KeyQ"]) : 0);
     game.set_interact(playing && held.has("KeyF"));
+    game.set_ability(!playing ? 0 : held.has("KeyX") ? 3 : held.has("KeyV") ? 2 : held.has("KeyZ") ? 1 : 0);
     game.press(playing ? pendingBuy : 0, playing && callStrike);
     turnRight = turnUp = 0;
     reloadPressed = clicked = false;

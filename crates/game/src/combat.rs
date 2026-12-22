@@ -4,6 +4,10 @@
 use crate::{Aabb, Input, Player, World, EYE, STAND_HEIGHT};
 use glam::{Vec2, Vec3};
 
+#[path = "kit.rs"]
+mod kit;
+pub use kit::*;
+
 /// Small deterministic random numbers (xorshift).
 #[derive(Clone, Debug)]
 pub struct Rng(u64);
@@ -220,6 +224,12 @@ pub struct Controls {
     /// Breach: hold to plant the charge on a site, or to defuse a planted one.
     #[serde(default)]
     pub interact: bool,
+    /// Breach: the ability key held (1 Z, 2 V, 3 X ultimate; 0 none), and the operative wanted (its index + 1;
+    /// 0 keeps the current one), taken while buying.
+    #[serde(default)]
+    pub ability: u8,
+    #[serde(default)]
+    pub op: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,6 +274,8 @@ pub struct Brain {
     /// last one it fought went out of sight), and for how many more seconds it trusts that.
     lead: Option<Vec3>,
     lead_for: f32,
+    /// Seconds before it next thinks about its abilities.
+    kit_wait: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -298,6 +310,8 @@ pub struct Fighter {
     pub streak: u32,
     pub drone: f32,
     pub strikes: u32,
+    /// Breach: operative, ability charges and ultimate.
+    pub kit: Kit,
     pub brain: Option<Brain>,
 }
 
@@ -326,6 +340,7 @@ impl Fighter {
             streak: 0,
             drone: 0.0,
             strikes: 0,
+            kit: Kit::of(0),
             brain: bot.map(|skill| Brain { skill, ..Default::default() }),
         }
     }
@@ -456,6 +471,9 @@ pub enum Event {
     Planted { by: usize, site: usize, at: Vec3 },
     Defused { by: usize },
     Detonated { at: Vec3 },
+    /// Breach: someone used an ability (1 Z, 2 V, 3 ultimate), and a flare went off.
+    Ability { by: usize, key: u8 },
+    Flare { at: Vec3 },
 }
 
 /// Where a Rounds round is.
@@ -556,6 +574,13 @@ pub struct Match {
     pub nav: crate::nav::Nav,
     /// Set while sun-strike damage is dealt: those kills do not count towards a streak.
     striking: bool,
+    /// Breach kits: things thrown, smoke clouds, light walls and recon darts; and how many of the world's boxes
+    /// are the map's (the walls come after them).
+    pub throws: Vec<Throw>,
+    pub clouds: Vec<Cloud>,
+    pub barriers: Vec<Barrier>,
+    pub darts: Vec<Dart>,
+    base_boxes: usize,
     rng: Rng,
 }
 
@@ -603,8 +628,21 @@ impl Match {
             plan: 0,
             nav: crate::nav::Nav::default(),
             striking: false,
+            throws: vec![],
+            clouds: vec![],
+            barriers: vec![],
+            darts: vec![],
+            base_boxes: 0,
             rng,
         };
+        m.base_boxes = m.world.boxes.len();
+        // Bots pick operatives so each team has a mix.
+        for i in 0..m.fighters.len() {
+            if m.fighters[i].is_bot() && mode == Mode::Breach {
+                let op = (i / 2 + m.rng.below(2)) % OPERATIVES.len();
+                m.fighters[i].kit = Kit::of(op);
+            }
+        }
         m.nav = crate::nav::Nav::new(&m.world, m.arena.min - Vec3::new(8.0, 8.0, 0.0), m.arena.max + Vec3::new(8.0, 8.0, 0.0));
         m.sites = m.find_sites();
         if mode.rounds() {
@@ -706,11 +744,18 @@ impl Match {
                 if c.buy > 0 {
                     self.buy(i, c.buy as usize - 1);
                 }
+                if c.op > 0 && (c.op as usize - 1) != self.fighters[i].kit.op {
+                    let ult = self.fighters[i].kit.ult;
+                    self.fighters[i].kit = Kit { ult, ..Kit::of(c.op as usize - 1) };
+                }
             }
             self.act(i, &controls, dt, playing);
         }
         if breach {
             self.step_charge(dt);
+        }
+        if self.mode == Mode::Breach {
+            self.step_kit(dt);
         }
         // Sun-strikes on their way down.
         let mut k = 0;
@@ -774,6 +819,11 @@ impl Match {
             }
         }
         if self.mode == Mode::Breach {
+            for f in &mut self.fighters {
+                f.kit.refill();
+            }
+            (self.throws, self.clouds, self.barriers, self.darts) = (vec![], vec![], vec![], vec![]);
+            self.rebuild_world();
             if self.round.number == HALF + 1 {
                 // Half time: sides swap and everyone starts again from a sidearm and the opening credits.
                 for f in &mut self.fighters {
@@ -941,7 +991,7 @@ impl Match {
         (0..self.fighters.len())
             .filter(|&j| {
                 let f = &self.fighters[j];
-                j != i && f.alive && (f.team == me.team || drone || f.since_shot < 1.0)
+                j != i && f.alive && (f.team == me.team || drone || f.since_shot < 1.0 || f.kit.shown > 0.0)
             })
             .collect()
     }
@@ -1012,6 +1062,9 @@ impl Match {
     }
 
     fn act(&mut self, i: usize, c: &Controls, dt: f32, playing: bool) {
+        if self.fighters[i].alive {
+            self.kit_move(i, &c.input);
+        }
         {
             let f = &mut self.fighters[i];
             f.since_shot += dt;
@@ -1062,6 +1115,7 @@ impl Match {
             self.strikes.push(Strike { by: i, at, left: STRIKE_DELAY });
             self.events.push(Event::StrikeCalled { by: i, at });
         }
+        self.use_kit(i, c.ability, playing);
         let held = c.fire;
         let was = std::mem::replace(&mut self.fighters[i].trigger_was, held);
         let f = &self.fighters[i];
@@ -1203,9 +1257,14 @@ impl Match {
             v.dead_for = 0.0;
             v.streak = 0;
             let team = self.fighters[by].team;
-            let (rounds, striking) = (self.mode.rounds(), self.striking);
+            let (rounds, striking) = (self.mode.rounds(), self.striking || self.mode == Mode::Breach);
+            let breach = self.mode == Mode::Breach;
             let k = &mut self.fighters[by];
             k.kills += 1;
+            if breach {
+                // In Breach kills charge the ultimate rather than a streak.
+                k.kit.ult = (k.kit.ult + 1).min(ULT_COST);
+            }
             if rounds {
                 k.credits = (k.credits + KILL_CREDITS).min(MAX_CREDITS);
             }
@@ -1245,10 +1304,13 @@ impl Match {
 
     /// Whether `a` can see `b`'s chest.
     pub fn can_see(&self, a: usize, b: usize) -> bool {
+        if self.fighters[a].kit.blind > 0.4 {
+            return false;
+        }
         let (from, to) = (self.fighters[a].eye(), self.fighters[b].chest());
         let d = to - from;
         let len = d.length();
-        len < 1e-3 || self.world.raycast(from, d / len, len).is_none()
+        len < 1e-3 || (self.world.raycast(from, d / len, len).is_none() && !smoked(&self.clouds, from, to))
     }
 
     /// Which way to lean to look past cover beside `pos` while facing `yaw`: away from the side that is blocked.
@@ -1355,7 +1417,7 @@ impl Match {
                     .iter()
                     .filter(|o| o.team != me.team && o.alive)
                     .map(|o| (o, (o.body.pos - me.body.pos).length()))
-                    .filter(|(o, d)| (o.since_shot < 0.3 && *d < 50.0) || (o.body.speed() > crate::WALK_SPEED + 0.5 && *d < 14.0))
+                    .filter(|(o, d)| (o.since_shot < 0.3 && *d < 50.0) || (o.body.speed() > crate::WALK_SPEED + 0.5 && *d < 14.0) || (o.kit.shown > 0.0 && *d < 60.0))
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(o, _)| o.body.pos)
             } else {
@@ -1413,6 +1475,12 @@ impl Match {
             if b.lead_for <= 0.0 {
                 b.lead = None;
             }
+        }
+        // Blinded: it loses its target and cannot pick another until it clears.
+        if self.fighters[i].kit.blind > 0.4 {
+            let b = self.fighters[i].brain.as_mut().unwrap();
+            b.target = None;
+            b.react = b.react.max(0.3);
         }
         let me = self.fighters[i].clone();
         let b = me.brain.as_ref().unwrap();
@@ -1602,7 +1670,62 @@ impl Match {
         }
         c.input.yaw = yaw;
         c.input.pitch = pitch;
+        if self.mode == Mode::Breach && self.round.phase == Phase::Fight {
+            self.bot_kit(i, &mut c, dt);
+        }
         c
+    }
+
+    /// Breach: when a bot uses its abilities. Flares and darts go where it expects enemies, smoke covers a push
+    /// or an escape, walls cover a plant or defuse, and ultimates go off when they would pay.
+    fn bot_kit(&mut self, i: usize, c: &mut Controls, dt: f32) {
+        let me = &self.fighters[i];
+        let b = me.brain.as_ref().unwrap();
+        if b.kit_wait > dt {
+            self.fighters[i].brain.as_mut().unwrap().kit_wait -= dt;
+            return;
+        }
+        let o = me.kit.operative();
+        let target = b.target.filter(|&t| self.fighters[t].alive);
+        let to_target = target.map(|t| (self.fighters[t].body.pos - me.body.pos).length());
+        let lead = b.lead.map(|p| (p - me.body.pos).length());
+        let attacking = me.team == self.attackers();
+        let planted = matches!(self.charge.at, ChargeAt::Planted { .. });
+        let site = self.sites.get(self.plan).map_or(99.0, |s| (*s - me.body.pos).length());
+        let wants = |s: Skill| -> bool {
+            match s {
+                Skill::Heal => me.health < 55.0 && target.is_none(),
+                Skill::Dash => to_target.is_some_and(|d| d < 14.0) && me.health < 70.0,
+                Skill::Flash => target.is_none() && lead.is_some_and(|d| (6.0..26.0).contains(&d)),
+                Skill::Smoke => {
+                    (me.health < 40.0 && to_target.is_some_and(|d| d > 8.0))
+                        || (attacking && !planted && target.is_none() && (12.0..24.0).contains(&site))
+                }
+                Skill::Dart => target.is_none() && (lead.is_some_and(|d| d > 12.0) || (attacking && !planted && (16.0..32.0).contains(&site))),
+                Skill::Wall => c.interact && target.is_none() && (self.charge.at == ChargeAt::Carried(i) || planted),
+            }
+        };
+        let ult = me.kit.ult >= ULT_COST
+            && match o.x {
+                Ultimate::Strike => to_target.is_some_and(|d| d > 10.0),
+                Ultimate::Blackout => attacking && !planted && site < 26.0,
+                Ultimate::Sweep => target.is_none(),
+                Ultimate::Rally => me.health < 50.0 && target.is_none(),
+            };
+        let key = if ult {
+            3
+        } else if me.kit.charges[0] > 0 && wants(o.z.0) {
+            1
+        } else if me.kit.charges[1] > 0 && wants(o.v.0) {
+            2
+        } else {
+            0
+        };
+        let r = self.rng.f();
+        let b = self.fighters[i].brain.as_mut().unwrap();
+        // Think again in a moment; after using one, wait longer.
+        b.kit_wait = if key > 0 { 3.0 + 2.0 * r } else { 0.4 + 0.4 * r };
+        c.ability = key;
     }
 }
 
@@ -1679,6 +1802,7 @@ impl Match {
                         let site = site.unwrap();
                         self.charge = Charge { at: ChargeAt::Planted { at: pos, site, left: FUSE }, planting: None, defusing: None };
                         self.events.push(Event::Planted { by: i, site, at: pos });
+                        self.fighters[i].kit.ult = (self.fighters[i].kit.ult + 1).min(ULT_COST);
                         false
                     } else {
                         self.charge.planting = Some((i, done));
@@ -1699,6 +1823,7 @@ impl Match {
                         self.charge.at = ChargeAt::Defused(at);
                         self.charge.defusing = None;
                         self.events.push(Event::Defused { by: i });
+                        self.fighters[i].kit.ult = (self.fighters[i].kit.ult + 1).min(ULT_COST);
                         let def = 1 - att;
                         self.end_round(Some(def));
                         false
@@ -1891,6 +2016,92 @@ mod tests {
             }
         }
         assert!(planted, "charge {:?} carrier at {} sites {:?} route {:?}", m.charge, m.fighters[0].body.pos, m.sites, m.bot_route(0));
+    }
+
+    /// A Breach match in the fight phase with two people and no bots in the way.
+    use std::f32::consts::PI;
+
+    fn kit_match(ops: [usize; 2]) -> Match {
+        let (w, s, a) = arena();
+        let mut m = Match::new(w, s, a, Mode::Breach, &["A".into(), "B".into()], 6);
+        for f in m.fighters.iter_mut().skip(2) {
+            f.alive = false;
+            f.respawn_in = 1e9;
+        }
+        m.round.phase = Phase::Fight;
+        m.round.left = ROUND_TIME;
+        for (k, op) in ops.iter().enumerate() {
+            m.fighters[k].kit = Kit::of(*op);
+            m.fighters[k].shield = 0.0;
+        }
+        m.fighters[0].body = Player::new(Vec3::new(20.0, 0.0, 0.0), 0.0);
+        m.fighters[1].body = Player::new(Vec3::new(40.0, 0.0, 0.0), PI);
+        m.controls[1].input.yaw = PI;
+        m
+    }
+
+    fn press(m: &mut Match, i: usize, key: u8, steps: usize) {
+        m.controls[i].ability = key;
+        m.step(1.0 / 60.0);
+        m.controls[i].ability = 0;
+        for _ in 0..steps {
+            m.step(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn smoke_hides_and_a_flare_blinds() {
+        // Haze throws a smoke ahead (pitched down a little so it lands between them).
+        let mut m = kit_match([1, 0]);
+        assert!(m.can_see(1, 0));
+        m.controls[0].input.pitch = -0.12;
+        m.controls[0].input.yaw = 0.0;
+        press(&mut m, 0, 1, 120);
+        assert_eq!(m.clouds.len(), 1, "throws {:?}", m.throws);
+        assert!(!m.can_see(1, 0), "cloud at {:?}", m.clouds);
+        assert_eq!(m.fighters[0].kit.charges[0], 1);
+        // Haze's flare (V) towards Flare, who is looking back at it.
+        let mut m = kit_match([1, 0]);
+        m.controls[0].input.pitch = 0.05;
+        m.controls[1].input.yaw = PI;
+        press(&mut m, 0, 2, 50);
+        assert!(m.fighters[1].kit.blind > 0.8, "blind {}", m.fighters[1].kit.blind);
+        assert!(!m.can_see(1, 0));
+        assert_eq!(m.fighters[0].kit.blind, 0.0, "a flare does not blind its own team");
+    }
+
+    #[test]
+    fn dash_wall_heal_and_ultimates() {
+        let mut m = kit_match([0, 3]);
+        let x0 = m.fighters[0].body.pos.x;
+        // Holding the key dashes once: it does not use a second charge.
+        m.controls[0].ability = 1;
+        for _ in 0..30 {
+            m.step(1.0 / 60.0);
+        }
+        m.controls[0].ability = 0;
+        let dashed = m.fighters[0].body.pos.x - x0;
+        assert!(dashed > 2.0, "a dash goes {dashed} m");
+        assert_eq!(m.fighters[0].kit.charges[0], 1);
+        // Mend's wall (V) stops shots across it.
+        m.fighters[1].body = Player::new(Vec3::new(40.0, 0.0, 0.0), PI);
+        let seen = m.can_see(1, 0);
+        press(&mut m, 1, 2, 2);
+        assert_eq!(m.barriers.len(), 1);
+        assert!(seen && !m.can_see(1, 0), "wall at {:?}", m.barriers);
+        // Mend's patch heals.
+        m.fighters[1].health = 30.0;
+        m.fighters[1].since_hurt = 0.0;
+        press(&mut m, 1, 1, 120);
+        assert!(m.fighters[1].health > 60.0, "health {}", m.fighters[1].health);
+        // No ultimate without points; with them, Rally heals to full.
+        m.fighters[1].health = 40.0;
+        press(&mut m, 1, 3, 1);
+        assert!(m.fighters[1].health < 50.0);
+        m.fighters[1].kit.ult = ULT_COST;
+        press(&mut m, 1, 3, 1);
+        assert_eq!(m.fighters[1].health, HEALTH);
+        assert_eq!(m.fighters[1].kit.ult, 0);
     }
 
     #[test]

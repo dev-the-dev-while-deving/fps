@@ -288,3 +288,17 @@ section.panel { padding: 36px 40px; background: linear-gradient(90deg, #0d0f1af2
 .mark[data-site="1"] { color: #33d9ff; text-shadow: 0 0 8px rgba(51, 217, 255, .7); }
 .mark small { display: block; font-size: 10px; opacity: .8; letter-spacing: .08em; }
 .mark.hot, .mark.charge { color: #ff5a4a; text-shadow: 0 0 10px rgba(255, 80, 60, .9); }
+
+/* Breach kit: the ability bar above the health, a white-out when blinded, and operative cards. */
+#kit { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; gap: 8px; align-items: stretch;
+  font: 600 12px/1 "Chakra Petch", sans-serif; letter-spacing: .06em; color: #e9eef7; }
+#kit > span { padding: 7px 10px; background: rgba(10, 12, 20, .72); border: 1px solid rgba(255, 255, 255, .16); display: flex; gap: 6px; align-items: center; }
+#kit .op { color: #ffb070; text-transform: uppercase; letter-spacing: .14em; border-color: rgba(255, 176, 112, .5); }
+#kit kbd, .card.op kbd { font: 700 10px/1 "Chakra Petch", sans-serif; padding: 2px 4px; border: 1px solid rgba(255, 255, 255, .4); border-radius: 2px; color: #fff; }
+#kit i { font-style: normal; color: #33d9ff; letter-spacing: .1em; }
+#kit .spent { opacity: .45; }
+#kit .x.ready { border-color: #ff40a6; box-shadow: 0 0 12px rgba(255, 64, 166, .55); }
+#kit .x.ready i { color: #ff40a6; }
+#blind { position: fixed; inset: 0; background: radial-gradient(circle, #fff 0%, #fff6e8 60%, #ffe2c0 100%); opacity: 0; pointer-events: none; transition: opacity .08s; }
+.card.op { text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.card.op.on { border-color: #ffb070; box-shadow: 0 0 0 1px #ffb070 inset, 0 0 18px rgba(255, 176, 112, .25); }

@@ -17,6 +17,7 @@
     <div id="damage" aria-hidden="true"><span></span></div>
     <div id="hitmark" aria-hidden="true"></div>
     <div id="hurt" aria-hidden="true"></div>
+    <div id="blind" aria-hidden="true"></div>
     <div id="hud" hidden>
       <div id="score"><span class="us">0</span><span class="to">/ 30</span><span class="them">0</span><span class="label"></span></div>
       <div id="feed" aria-live="polite"></div>
@@ -33,7 +34,7 @@
       <div id="buy" hidden>
         <h2>Buy <span class="credits"></span></h2>
         <ol class="guns"></ol>
-        <p class="hint">Press a number to buy &middot; <b>B</b> closes &middot; the fight starts in <span class="left"></span></p>
+        <p class="hint">Press a number to buy &middot; <b>B</b> closes &middot; <b>O</b> changes operative (Breach) &middot; the fight starts in <span class="left"></span></p>
       </div>
       <div id="health"><div class="bar"><div class="fill"></div></div><span class="num">100</span></div>
       <div id="ammo">
@@ -42,6 +43,7 @@
         <div class="reload"></div>
         <div class="slots"></div>
       </div>
+      <div id="kit" hidden><span class="op"></span><span class="z"></span><span class="v"></span><span class="x"></span></div>
       <div id="banner" role="status"></div>
       <div id="board" hidden></div>
     </div>
@@ -108,7 +110,7 @@
 
       <section id="operatives" class="page panel" hidden>
         <h2>Operatives</h2>
-        <p class="hint">Who you play is picked for you each match; your team colour lights their trim.</p>
+        <p class="hint">Pick who you play in Breach. Each has two abilities a round and an ultimate that fills with kills, plants and defuses.</p>
         <div id="ops" class="grid"></div>
       </section>
 
@@ -137,6 +139,7 @@
           <dt>WASD</dt><dd>Move</dd><dt>Shift</dt><dd>Sprint</dd>
           <dt>Space</dt><dd>Jump; hold at a ledge to climb</dd><dt>C</dt><dd>Crouch; at a sprint, slide</dd>
           <dt>Q / E</dt><dd>Lean left / right</dd>
+          <dt>Z / V / X</dt><dd>Breach: abilities and ultimate</dd>
           <dt>1&ndash;5 / wheel</dt><dd>Guns</dd><dt>R</dt><dd>Reload</dd>
           <dt>B</dt><dd>Buy menu (Breach, Rounds)</dd><dt>F (hold)</dt><dd>Breach: plant / defuse. Other modes: call sun-strike</dd>
           <dt>Tab</dt><dd>Scores</dd><dt>Esc</dt><dd>Menu</dd>

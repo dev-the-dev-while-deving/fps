@@ -388,6 +388,12 @@ pub struct View {
     pub sites: Vec<Vec3>,
     pub site_radius: f32,
     pub charge: Option<(Vec3, bool, f32)>,
+    /// Breach kits: smoke clouds (middle, seconds left), light walls (box, side 0 ours / 1 theirs, seconds left),
+    /// recon darts (where, side), and things in flight.
+    pub clouds: Vec<(Vec3, f32)>,
+    pub walls: Vec<(afterglow_game::Aabb, usize, f32)>,
+    pub darts: Vec<(Vec3, usize)>,
+    pub throws: Vec<Vec3>,
 }
 
 /// Everything loaded for drawing a match.
@@ -692,6 +698,71 @@ impl Look {
             if planted && on {
                 items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.05, 0.05, 2.5), Quat::IDENTITY, at + Vec3::Z * 1.4), color: [1.0, 0.3, 0.2, 0.0] });
             }
+        }
+        // Smoke: a dense cluster of slowly turning puffs that grows in, then thins out at the end.
+        for (n, &(at, left)) in v.clouds.iter().enumerate() {
+            let grow = ((afterglow_game::combat::SMOKE_TIME - left) / 0.6).clamp(0.0, 1.0);
+            let fade = (left / 1.2).clamp(0.0, 1.0);
+            let r = afterglow_game::combat::SMOKE_RADIUS * (0.35 + 0.65 * grow);
+            for k in 0..120u32 {
+                let h = |m: u32| ((k.wrapping_mul(2654435761).wrapping_add(m.wrapping_mul(40503)).wrapping_add(n as u32 * 977)) % 10007) as f32 / 10007.0;
+                let (u, w, q) = (h(1), h(2), h(3));
+                let theta = u * std::f32::consts::TAU;
+                let z = w * 2.0 - 1.0;
+                let ring = (1.0 - z * z).sqrt();
+                let dir = Vec3::new(ring * theta.cos(), ring * theta.sin(), z * 0.75);
+                let p = at + dir * r * q.cbrt() * 0.86;
+                let size = (0.9 + 0.9 * h(4)) * (0.5 + 0.5 * grow) * (0.4 + 0.6 * fade);
+                let shade = 0.34 + 0.12 * h(5) + 0.08 * dir.z;
+                let spin = Quat::from_rotation_z(v.time * 0.15 * (h(6) - 0.5) + u * 6.0) * Quat::from_rotation_x(w * 3.0);
+                items.push(DrawItem {
+                    mesh: self.boxes,
+                    model: Mat4::from_scale_rotation_translation(Vec3::splat(size), spin, p.max(Vec3::new(f32::MIN, f32::MIN, size * 0.3))),
+                    color: [shade * 1.02, shade * 0.9, shade * 1.15, 1.0],
+                });
+            }
+        }
+        // Light walls: a dark glassy slab edged and banded in its team's colour, flickering as it runs out.
+        for &(b, side, left) in &v.walls {
+            let size = b.max - b.min;
+            let mid = (b.min + b.max) * 0.5;
+            let col = if side == 0 { [0.3, 0.9, 1.0, 0.0] } else { [1.0, 0.3, 0.6, 0.0] };
+            let on = left > 1.5 || (v.time * 18.0).sin() > -0.3;
+            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, mid), color: [col[0] * 0.22, col[1] * 0.22, col[2] * 0.22, 4.0] });
+            if on {
+                let long = if size.x > size.y { Vec3::new(size.x + 0.04, 0.06, 0.06) } else { Vec3::new(0.06, size.y + 0.04, 0.06) };
+                for t in [0.02f32, 0.35, 0.65, 0.98] {
+                    let p = Vec3::new(mid.x, mid.y, b.min.z + size.z * t);
+                    let face = if size.x > size.y { Vec3::new(0.0, size.y * 0.5 + 0.02, 0.0) } else { Vec3::new(size.x * 0.5 + 0.02, 0.0, 0.0) };
+                    for f in [face, -face] {
+                        items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(long, Quat::IDENTITY, p + f), color: col });
+                    }
+                }
+                let ends = if size.x > size.y { Vec3::new(size.x * 0.5, 0.0, 0.0) } else { Vec3::new(0.0, size.y * 0.5, 0.0) };
+                for e in [ends, -ends] {
+                    items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.1, 0.1, size.z), Quat::IDENTITY, mid + e), color: col });
+                }
+            }
+        }
+        // Recon darts: a spike with a pulsing light, and a ring sweeping out over what it can see.
+        for &(at, side) in &v.darts {
+            let col = if side == 0 { [0.3, 0.9, 1.0, 0.0] } else { [1.0, 0.3, 0.6, 0.0] };
+            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::new(0.08, 0.08, 0.35), Quat::IDENTITY, at), color: [0.1, 0.1, 0.12, 4.0] });
+            let pulse = (v.time * 3.0).fract();
+            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::splat(0.1 + 0.05 * (1.0 - pulse)), Quat::IDENTITY, at + Vec3::Z * 0.2), color: col });
+            let r = 1.0 + pulse * (afterglow_game::combat::DART_RADIUS - 1.0);
+            for n in 0..32 {
+                let a = n as f32 / 32.0 * std::f32::consts::TAU;
+                let p = at + Vec3::new(a.cos() * r, a.sin() * r, 0.0);
+                items.push(DrawItem {
+                    mesh: self.boxes,
+                    model: Mat4::from_scale_rotation_translation(Vec3::new(r * 0.12, 0.04, 0.04), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2), p),
+                    color: [col[0] * (1.0 - pulse), col[1] * (1.0 - pulse), col[2] * (1.0 - pulse), 0.0],
+                });
+            }
+        }
+        for &at in &v.throws {
+            items.push(DrawItem { mesh: self.boxes, model: Mat4::from_scale_rotation_translation(Vec3::splat(0.12), Quat::from_rotation_z(v.time * 9.0), at), color: [1.0, 0.85, 0.6, 0.0] });
         }
         // Sun-strikes coming down: a beam from the sky that narrows onto a ring on the ground.
         for &(at, left) in &v.strikes {

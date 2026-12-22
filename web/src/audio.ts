@@ -299,6 +299,21 @@ export function play(lines: string) {
         ping(out, t + 0.18, 700, 0.6, 0.3, "sine");
         break;
       }
+      case "ability": {
+        // An ability: a rising shimmer; an ultimate gets a deeper swell under it.
+        const key = Number(a[1]);
+        const [out] = place(at(2), 0.6, 0.5);
+        ping(out, t, 520 + key * 140, 0.14, 0.3, "triangle");
+        ping(out, t + 0.06, 780 + key * 210, 0.16, 0.25, "sine");
+        if (key === 3) thump(out, t, 140, 60, 0.6, 0.6, "sine");
+        break;
+      }
+      case "flare": {
+        const [out] = place(at(1), 0.9, 0.8);
+        hiss(out, t, 0.25, "highpass", 3000, 0.7, 0.8, 0.25);
+        ping(out, t, 2600, 0.3, 0.3, "sine");
+        break;
+      }
       case "pickup": {
         const [out] = place(null, 0.35, 0.2);
         ping(out, t, 660, 0.08, 0.25, "triangle");
